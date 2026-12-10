@@ -62,7 +62,7 @@ Find the cable's COM port in Device Manager → Ports. The examples use `COM3`. 
 3. **Flash.** The last argument is the image's SHA-256 (also in `firmware\SHA256SUMS.txt`). The tool refuses to send
    a file that doesn't match it.
    ```
-   py tools\mini_fw_update.py COM3 flash firmware\mini-native-n39.ufw 3de41f7a594b1bf2f16f2228809e387bcb3042cb0b9c0e5731f85402835db5fa
+   py tools\mini_fw_update.py COM3 flash firmware\mini-native-n41.ufw a8c010dc282323214884686e62d4fda03d3f8db4c6d7cd0f9a0ffd587e78203b
    ```
    You should see `image ok`, a `PONG`, then read counts scrolling for 3½–4 minutes, then
    `RESULT 0x00 in loader: OK`. **Don't touch the radio or the cable** until it says `Done`. The screen may go dark
@@ -80,12 +80,22 @@ No key combination is needed: the custom firmware listens for updates all the ti
    It should show `"build": ...`, `"rf_chip": "0x4829"` and `"tx_keyed": false`. Only flash when `tx_keyed` is false.
 2. Flash the new image the same way as step 3 above. Your settings, channels and TEXT messages are kept.
 
-The current build is **N39**. `SETTINGS` → `SYSTEM` → `VERSION` shows the build on the radio.
+The current build is **N41**. It samples the battery divider directly and displays the AM or FM mode for each channel row. It receives 108.000–136.000 MHz in AM from the keypad and stored channels, including during scanning. `SETTINGS` → `SYSTEM` → `VERSION` shows the build on the radio.
 
 ## Programming channels
 
 Open `UV_Channels.html` in Chrome or Edge, connect the cable, and use **Read from radio** / **Write to radio**. It
 can also load the built-in Clark County (Nevada) list as a starting point; change it to suit your area.
+
+## Startup photo and sounds
+
+Open **Startup photo and sounds** in `UV_Channels.html`, then open `firmware/mini-native-n41.ufw` or a previously personalized image. Editing an N40 image keeps it on N40. Pick a slot, choose your file, and check the preview. Repeat for any other slots. **Restore selected default** restores the built-in asset for that slot.
+
+- **Startup photo** fits the whole picture onto the 128 × 128 display and fills any empty space with black.
+- **Local sounds** accept browser-readable audio, including WAV. The startup sound can last up to 4 seconds, each of the four keypad styles up to 0.4 seconds, and each TEXT notification up to 1 second. The editor converts the recording to 16 kHz mono.
+- **Roger tones** can last up to 1 second. The radio's transmit tone generator plays one frequency at a time. Use a single-note melody or beep and listen to the converted preview before saving. Each of the four roger settings has its own slot.
+
+Click **Save firmware**. In the same flash command shown above, use the downloaded file's path and the SHA-256 displayed beside it. Keep the personalized file if you want to edit it later. The original image for each build restores its built-in media. Channel programming and the radio's BEEP, ROGER, BOOT SCR and BOOT SND controls still work as before.
 
 ## Using the radio
 
@@ -130,8 +140,7 @@ back.
 
 The image is built from `fw/native` with JieLi's AC695N soundbox SDK 3.1.0 and their pi32v2 toolchain 2.4.6 (both
 published by JieLi). `tools/cfg_minitest.py` and `tools/cfg_native.py` patch the SDK, `tools/build_sdk_ref.sh` builds
-the ELF, and `tools/make_app_ufw.py` packages it. Packaging needs a base image made from the stock V0.04 firmware,
-which isn't included here.
+the ELF, and `tools/make_app_ufw.py` packages it. Packaging accepts the included original N39 image as a known base, or the original V0.04-derived reference base.
 
 ## Credits and licence
 
