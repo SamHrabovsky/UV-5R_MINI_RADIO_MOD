@@ -233,7 +233,7 @@ legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
 
 <dialog id="mediaDlg" aria-labelledby="mTitle">
   <h2 id="mTitle">Startup photo and sounds</h2>
-  <p>Open <b>mini-native-n41.ufw</b> or a personalized N41 image. You can also edit an existing N40 image. Save your changes as a firmware file and install it with the usual updater.</p>
+  <p>Open <b>mini-native-n42.ufw</b> or a personalized N42 image. You can also edit existing N40 and N41 images. Save your changes as a firmware file and install it with the usual updater.</p>
   <p><label>Firmware file <input type="file" id="mBase" accept=".ufw"></label></p>
   <p><label>Photo or sound <select id="mSlot"></select></label></p>
   <p id="mHint" class="muted"></p>
@@ -1408,7 +1408,8 @@ const mediaSlots = [
 const mediaSize = mediaSlots.reduce((n, slot) => n + 4 + slot[1], 0);
 const mediaBuilds = new Map([
   ["a70cba5bd2b19c384a00fb6d2457ff053fb0820d6dcb374a819f20505b5ab24f", "n40"],
-  ["a8c010dc282323214884686e62d4fda03d3f8db4c6d7cd0f9a0ffd587e78203b", "n41"]
+  ["a8c010dc282323214884686e62d4fda03d3f8db4c6d7cd0f9a0ffd587e78203b", "n41"],
+  ["2c916b4480b2f9d41ae90a282a7c9f498bb3495cf76d23c5c6c34dc337384c6c", "n42"]
 ]);
 const mediaRate = 16000;
 const mediaView = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -1475,7 +1476,7 @@ function mediaPack(fw, defaults = false) {
   return out;
 }
 async function mediaOpen(original) {
-  const invalid = () => new Error("Choose an N40 or N41 image supplied with this editor, or a personalized copy.");
+  const invalid = () => new Error("Choose an N40, N41 or N42 image supplied with this editor, or a personalized copy.");
   if (original.length !== 520704) throw invalid();
   const head = mediaXor(original.slice(0, 64), 0xffff);
   const count = mediaView(head).getUint16(8, true), tableEnd = 64 + 80 * count;
@@ -1631,7 +1632,7 @@ $("mBase").addEventListener("change", e => {
   const file = e.target.files[0]; e.target.value = "";
   if (!file) return;
   mediaAction(async () => {
-    if (file.size !== 520704) throw new Error("Choose a UV-5R Mini N40 or N41 firmware image.");
+    if (file.size !== 520704) throw new Error("Choose a UV-5R Mini N40, N41 or N42 firmware image.");
     mediaFirmware = await mediaOpen(new Uint8Array(await file.arrayBuffer()));
     mediaClearResult();
     return "Opened " + file.name + ". Select the photo or sound to edit.";

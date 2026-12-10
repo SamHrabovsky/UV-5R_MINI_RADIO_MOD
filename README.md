@@ -62,7 +62,7 @@ Find the cable's COM port in Device Manager → Ports. The examples use `COM3`. 
 3. **Flash.** The last argument is the image's SHA-256 (also in `firmware\SHA256SUMS.txt`). The tool refuses to send
    a file that doesn't match it.
    ```
-   py tools\mini_fw_update.py COM3 flash firmware\mini-native-n41.ufw a8c010dc282323214884686e62d4fda03d3f8db4c6d7cd0f9a0ffd587e78203b
+   py tools\mini_fw_update.py COM3 flash firmware\mini-native-n42.ufw 2c916b4480b2f9d41ae90a282a7c9f498bb3495cf76d23c5c6c34dc337384c6c
    ```
    You should see `image ok`, a `PONG`, then read counts scrolling for 3½–4 minutes, then
    `RESULT 0x00 in loader: OK`. **Don't touch the radio or the cable** until it says `Done`. The screen may go dark
@@ -80,7 +80,7 @@ No key combination is needed: the custom firmware listens for updates all the ti
    It should show `"build": ...`, `"rf_chip": "0x4829"` and `"tx_keyed": false`. Only flash when `tx_keyed` is false.
 2. Flash the new image the same way as step 3 above. Your settings, channels and TEXT messages are kept.
 
-The current build is **N41**. It samples the battery divider directly and displays the AM or FM mode for each channel row. It receives 108.000–136.000 MHz in AM from the keypad and stored channels, including during scanning. `SETTINGS` → `SYSTEM` → `VERSION` shows the build on the radio.
+The current build is **N42**. It maps five battery bars across the factory-calibrated discharge range and displays the AM or FM mode for each channel row. It receives 108.000–136.000 MHz in AM from the keypad and stored channels, including during scanning. `SETTINGS` → `SYSTEM` → `VERSION` shows the build on the radio.
 
 ## Programming channels
 
@@ -89,7 +89,7 @@ can also load the built-in Clark County (Nevada) list as a starting point; chang
 
 ## Startup photo and sounds
 
-Open **Startup photo and sounds** in `UV_Channels.html`, then open `firmware/mini-native-n41.ufw` or a previously personalized image. Editing an N40 image keeps it on N40. Pick a slot, choose your file, and check the preview. Repeat for any other slots. **Restore selected default** restores the built-in asset for that slot.
+Open **Startup photo and sounds** in `UV_Channels.html`, then open `firmware/mini-native-n42.ufw` or a previously personalized image. Editing an N40 image keeps it on N40. Pick a slot, choose your file, and check the preview. Repeat for any other slots. **Restore selected default** restores the built-in asset for that slot.
 
 - **Startup photo** fits the whole picture onto the 128 × 128 display and fills any empty space with black.
 - **Local sounds** accept browser-readable audio, including WAV. The startup sound can last up to 4 seconds, each of the four keypad styles up to 0.4 seconds, and each TEXT notification up to 1 second. The editor converts the recording to 16 kHz mono.
