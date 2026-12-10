@@ -1,4 +1,5 @@
-/* N41: fresh battery samples and per-side AM/FM indication.
+/* N42: five battery bars across the calibrated discharge range.
+ * N41: fresh battery samples and per-side AM/FM indication.
  * N40: standby airband AM and optional editor-supplied startup photo and sounds.
  * N39: TEXT title shows the frequency and HIGH/LOW power again (timing only in diag).
  * N38: TEXT tail 100 -> 20 ms; reply-window timing measured (TEXT title, diag).
@@ -100,7 +101,7 @@ void mini_diag_reply(void)
     extern bool uart_update_cmd(u8, u8 *, u32);
     u32 d[45];
     unsigned i;
-    d[0] = 0x334e494d; d[1] = 41; d[2] = native_ticks; d[3] = native_chip;
+    d[0] = 0x334e494d; d[1] = 42; d[2] = native_ticks; d[3] = native_chip;
     d[4] = spi_errors;
     d[5] = p33_rx_1byte(R3_PR_OUT) | (p33_rx_1byte(R3_PR_DIR) << 8)
            | (p33_rx_1byte(R3_PR_DIE) << 16);
@@ -989,8 +990,8 @@ static void draw_band(unsigned i, int top)
 /* ---- battery (N36): as stock V0.04 ----
  * PB3 = the battery divider, ADC channel AD_CH_PB3 (stock fn_01e4695a sets PB3 analog; fn_01e46a00 reads it >> 2).
  * Stock fn_01e46dfa compares that 8-bit value with six thresholds from the calibration at NOR 0xF200 (fn at 0x01E4750E;
- * defaults if 0 or 0xFF). This radio's: 140 145 155 165 183 205. Here: 5 bars above the highest down to 0 bars at the
- * lowest; below it = critical. Sampled every 0.5 s except while transmitting and 1.5 s after (the voltage sags under
+ * defaults if 0 or 0xFF). The fifth threshold (183 on this radio) represents full on battery power.
+ * Sampled every 0.5 s except while transmitting and 1.5 s after (the voltage sags under
  * load), smoothed, and a new bar count has to hold for 4 samples. */
 static u8 bat_th[6] = {140, 145, 155, 165, 183, 205};
 static u16 bat_raw, bat_avg16;           /* last 8-bit sample, smoothed x16 */
@@ -1014,7 +1015,11 @@ static void battery_init(void)
 static u8 battery_bars(unsigned v)
 {
     int k;
-    for (k = 5; k >= 1; --k) if (v > bat_th[k]) return (u8)k;
+    /* The last factory threshold is above the normal pack voltage. Split the
+     * upper discharge interval between three and four bars, then show full. */
+    if (v >= bat_th[4]) return 5;
+    if (v >= (bat_th[3] + bat_th[4] + 1u) / 2u) return 4;
+    for (k = 3; k >= 1; --k) if (v > bat_th[k]) return (u8)k;
     return v >= bat_th[0] ? 0 : 6;          /* 6 = below the lowest threshold: critical */
 }
 static void battery_service(void)
