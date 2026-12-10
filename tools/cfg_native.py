@@ -20,7 +20,7 @@ if b"mini_app_main();" not in raw:
 source = sdk / "apps/soundbox/mini_app.c"
 source.write_bytes((root / "fw/native/mini_app.c").read_bytes())
 for name in ("mini_rf.c", "mini_rf.h", "ui_assets.h", "app_text.h", "app_shared.h", "app_fox.h", 
-             "app_search.h", "mini_settings.h"):
+             "app_search.h", "mini_settings.h", "mini_media.h"):
     (sdk / "apps/soundbox" / name).write_bytes((root / "fw/native" / name).read_bytes())
 # This native app only uses SPI1. The SDK's generic SPI unit otherwise requires
 # platform declarations for SPI0/SPI2 even when both board drivers are disabled.
@@ -121,6 +121,26 @@ if b"mini_nor_write_request" not in raw:
         b"                        break;\n                    }\n" + needle)
     uart.write_bytes(raw)
 
+# Recover from a truncated or corrupt UART frame (e.g. cable/RF noise). The
+# original SDK trusts the length and can wait forever or overrun its buffer.
+raw = uart.read_bytes()
+if b"Native frame bounds" not in raw:
+    raw = raw.replace(b'#include "asm/clock.h"', b'#include "asm/clock.h"\n#include "asm/timer.h"', 1)
+    needle = b"    u16 crc, crc0, i, ch;"
+    assert raw.count(needle) == 1
+    raw = raw.replace(needle, needle +
+        b"\n    /* Native frame bounds and inter-chunk timeout. */\n"
+        b"    static u32 last_rx_ms;\n    u32 now = timer_get_ms();\n"
+        b"    if (rx_cnt && (u32)(now - last_rx_ms) > PACKET_TIMEOUT) rx_cnt = 0;\n"
+        b"    last_rx_ms = now;\n")
+    needle = b"        } else if (rx_cnt < 4) {\r\n            protocal_frame.raw_data[rx_cnt++] = ch;"
+    if needle not in raw: needle = needle.replace(b"\r\n", b"\n")
+    assert raw.count(needle) == 1
+    raw = raw.replace(needle, needle +
+        b"\n            if (rx_cnt == 4 && (!protocal_frame.data.length ||\n"
+        b"                protocal_frame.data.length > PROTOCAL_SIZE)) rx_cnt = 0;\n")
+    uart.write_bytes(raw)
+
 # N16: the PC channel app's programming session (UV-5RM custom firmware protocol, 115200 baud) on the same port.
 # The radio alternates the idle port between 9600 and 115200 (mini_app.c hop_service); a valid updater frame holds
 # 9600, and "PROGRAMBF-5RH" seen at 115200 starts a session that owns the port until it ends.
@@ -160,24 +180,4 @@ if b"mini_update_prepare" not in raw:
     assert raw.count(needle) == 1
     raw = raw.replace(needle,
         b"            { extern int mini_update_prepare(void); if (!mini_update_prepare()) break; }\n" + needle)
-    uart.write_bytes(raw)
-
-# Recover from a truncated or corrupt UART frame (e.g. cable/RF noise). The
-# original SDK trusts the length and can wait forever or overrun its buffer.
-raw = uart.read_bytes()
-if b"Native frame bounds" not in raw:
-    raw = raw.replace(b'#include "asm/clock.h"', b'#include "asm/clock.h"\n#include "asm/timer.h"', 1)
-    needle = b"    u16 crc, crc0, i, ch;"
-    assert raw.count(needle) == 1
-    raw = raw.replace(needle, needle +
-        b"\n    /* Native frame bounds and inter-chunk timeout. */\n"
-        b"    static u32 last_rx_ms;\n    u32 now = timer_get_ms();\n"
-        b"    if (rx_cnt && (u32)(now - last_rx_ms) > PACKET_TIMEOUT) rx_cnt = 0;\n"
-        b"    last_rx_ms = now;\n")
-    needle = b"        } else if (rx_cnt < 4) {\r\n            protocal_frame.raw_data[rx_cnt++] = ch;"
-    if needle not in raw: needle = needle.replace(b"\r\n", b"\n")
-    assert raw.count(needle) == 1
-    raw = raw.replace(needle, needle +
-        b"\n            if (rx_cnt == 4 && (!protocal_frame.data.length ||\n"
-        b"                protocal_frame.data.length > PROTOCAL_SIZE)) rx_cnt = 0;\n")
     uart.write_bytes(raw)

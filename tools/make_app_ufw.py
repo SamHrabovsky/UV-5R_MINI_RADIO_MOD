@@ -20,6 +20,7 @@ import os
 import struct
 import sys
 
+N39_SHA = "3de41f7a594b1bf2f16f2228809e387bcb3042cb0b9c0e5731f85402835db5fa"
 BASE_SHA = "d8d75d9b497405f99e6ea6d86b3c46aa52782c8175e1b1e95246889e95125bd9"
 CHIPKEY, APP_START = 0xB50F, 0x3000
 AREA, APP_HDR, APP_DATA, APP_END, TONE, LIMIT = 0x4000, 0x4020, 0x4100, 0x7BE1C, 0x7BE4C, 0x7C000
@@ -114,7 +115,7 @@ assert len(app) <= room, "app.bin too big for the res-link layout"
 
 # ---------------- base image
 u = bytearray(open(base_path, "rb").read())
-assert hashlib.sha256(u).hexdigest() == BASE_SHA, "base is not the res-link image"
+assert hashlib.sha256(u).hexdigest() in (BASE_SHA, N39_SHA), "expected the reference base or the original N39 release"
 hdr = enc(u[:0x40], 0xFFFF)
 count = struct.unpack_from("<H", hdr, 8)[0]
 ents = [bytearray(enc(u[0x40 + i * 0x50:0x40 + (i + 1) * 0x50], 0xFFFF)) for i in range(count)]
