@@ -167,7 +167,8 @@ static void apply_tone(struct mini_rf *r, struct mini_rf_tone t)
 static void apply_rx_tone(struct mini_rf *r)
 {
     r->tone_matched = false;
-    apply_tone(r, r->rx_tone);
+    if (r->am && !r->wide_range) r->io->write(0x51, 0);
+    else apply_tone(r, r->rx_tone);
 }
 void mini_rf_set_rx_tone(struct mini_rf *r, struct mini_rf_tone t)
 {
@@ -178,7 +179,7 @@ void mini_rf_set_rx_tone(struct mini_rf *r, struct mini_rf_tone t)
 bool mini_rf_rx_range(const struct mini_rf *r, uint32_t hz)
 {
     if (r->wide_range) return hz >= 18000000u && hz <= 660000000u;
-    return (hz >= 136000000 && hz <= 174000000) || (hz >= 400000000 && hz <= 520000000);
+    return mini_standby_rx(hz);
 }
 /* AM (5RM apply_modulation): AFC off (REG 0x73 bit 4) and the 8.46 kHz IF (REG 0x3D 0x2AAB); the Mini's own values
  * (stock 0x6681 / 0) are saved first and put back when AM ends. */
@@ -212,6 +213,7 @@ bool mini_rf_tune(struct mini_rf *r, uint32_t hz)
     r->io->write(0x38, word);
     r->io->write(0x39, word >> 16);
     r->io->write(0x43, r->narrow ? 0x4048 : 0x3028); /* stock wide FM; 5RM BANDWIDTH_NARROW */
+    if (!r->wide_range) r->am = mini_airband(hz);
     apply_modulation(r);
     apply_rx_tone(r);
     path(r, true);
@@ -254,6 +256,8 @@ bool mini_rf_hop(struct mini_rf *r, uint32_t hz)
     r->io->write(0x38, word);
     r->io->write(0x39, word >> 16);
     r->io->write(0x43, r->narrow ? 0x4048 : 0x3028);
+    if (!r->wide_range) r->am = mini_airband(hz);
+    apply_modulation(r);
     apply_rx_tone(r);
     r->io->write(0x30, 0x0200);
     r->io->write(0x30, 0xbff1);
@@ -276,7 +280,7 @@ void mini_rf_poll(struct mini_rf *r)
     case MINI_TONE_DCS_I: r->tone_matched = !!(r->status & 0x8000); break;
     default: r->tone_matched = false; break;
     }
-    tone_ok = r->rx_tone.kind == MINI_TONE_NONE || r->tone_matched;
+    tone_ok = (r->am && !r->wide_range) || r->rx_tone.kind == MINI_TONE_NONE || r->tone_matched;
     /* Level 0 = always open (as stock): REG 0x78 = 0 removes only the RSSI condition, not noise/glitch. */
     open = r->monitor || r->squelch == 0 || ((r->status & 2) && tone_ok);
     if (r->hold_mute) open = false;
@@ -312,6 +316,7 @@ bool mini_rf_tx_on(struct mini_rf *r, uint32_t hz, uint8_t pa_target, uint8_t pa
     if (!r->ready || !r->cal_valid || r->transmitting) return false;
     if (pa_target == 0 || pa_target == 0xff || (pa_gain != 0xff && pa_gain != 0xd7)) return false;
     if (!((hz >= 136000000u && hz <= 174000000u) || (hz >= 400000000u && hz <= 480000000u))) return false;
+    if (r->am_applied) { r->am = false; apply_modulation(r); }
     /* N30/N31: the board's audio power settles (driven low) before anything changes at key-up */
     if (r->io->tx_audio) r->io->tx_audio(true);
     /* receive off, speaker muted */

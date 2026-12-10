@@ -381,9 +381,9 @@ static void t_store(const u8 *text, unsigned n, u8 status, u8 id)
     ts.redraw_msgs = true;
 }
 /* Mini: the 5RM's tone registers (AF 0x6340) only pop here, so the chime uses the firmware's stock-exact beep. */
-static void chime(const u16 *notes, unsigned count)
+static void chime(unsigned id, const u16 *notes, unsigned count)
 {
-    api_beep(notes, count, TONE_MS);
+    if (!media_play(id)) api_beep(notes, count, TONE_MS);
     api_enter_rx();
     api_set_holds_rx(false);
     api_set_af_out(false);
@@ -540,11 +540,13 @@ static void text_tick(u32 dt)
         t_rec[t_rec_n++ % 8] = ts.carr_ms | ((u32)ts.sync_ms << 16);   /* kept for the cable diagnostics only */
     }
     poll_modem();
-    if (ts.chime_due) {
+    unsigned clip_size;
+    /* A longer custom arrival sound must leave time for the delivery acknowledgement. */
+    if (ts.chime_due && !(ts.chime_due == CHIME_NEW && ts.reply_due && media_slot(M_TEXT_NEW, &clip_size))) {
         static const u16 up[2] = {880, 1320}, down[2] = {1320, 880};
         bool is_new = ts.chime_due == CHIME_NEW;
         ts.chime_due = 0;
-        chime(is_new ? up : down, 2);
+        chime(is_new ? M_TEXT_NEW : M_TEXT_DELIVERED, is_new ? up : down, 2);
         return;
     }
     quiet = is_due(ts.last_busy + QUIET_100US);

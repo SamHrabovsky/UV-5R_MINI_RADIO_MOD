@@ -55,6 +55,13 @@ bool mini_rf_tune(struct mini_rf *, uint32_t hz);
 /* N22: frequency-only retune that stays in receive (5RM retune_rx / tune_search_candidate): no settle, squelch, tone
  * or audio change. path: -1 by frequency, 0 VHF, 1 UHF. False outside the receive range or while transmitting. */
 bool mini_rf_retune(struct mini_rf *, uint32_t hz, int path);
+#define MINI_AIR_LOW 108000000u
+#define MINI_AIR_HIGH 136000000u
+static inline bool mini_airband(uint32_t hz) { return hz >= MINI_AIR_LOW && hz <= MINI_AIR_HIGH; }
+static inline bool mini_standby_rx(uint32_t hz)
+{
+    return (hz >= MINI_AIR_LOW && hz <= 174000000u) || (hz >= 400000000u && hz <= 520000000u);
+}
 bool mini_rf_rx_range(const struct mini_rf *, uint32_t hz);
 /* N25: scan hop (receive already running): new frequency, r->rx_tone and squelch without REG 0x30 off or settle. */
 bool mini_rf_hop(struct mini_rf *, uint32_t hz);

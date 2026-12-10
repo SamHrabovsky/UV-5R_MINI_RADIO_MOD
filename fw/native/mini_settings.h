@@ -356,7 +356,7 @@ static void it_value(unsigned it, char *b, unsigned n)
         else snprintf(b, n, "%u/5 %u", bat_level, bat_avg16 / 16u);
         break;
     case IT_CHIP: snprintf(b, n, "0x%04X", radio.chip_id); break;
-    case IT_VER: snprintf(b, n, "N39"); break;
+    case IT_VER: snprintf(b, n, "N41"); break;
     case IT_RESET: snprintf(b, n, "%s", reset_armed ? "SURE? MENU" : ""); break;
     default: b[0] = 0;
     }
@@ -572,6 +572,6 @@ static bool settings_key(u8 key)
         it_set(it_sel, it_snap);
         it_edit = false;
     }
-    if (beep_demo2) { static const u16 hz = 600, ms = 60; beep_demo2 = false; screen_full(); mini_rf_beep(&radio, &hz, &ms, 1); }
+    if (beep_demo2) { static const u16 hz = 600, ms = 60; beep_demo2 = false; screen_full(); if (!media_play(M_KEY1 + beep_mode - 1)) mini_rf_beep(&radio, &hz, &ms, 1); }
     return true;
 }

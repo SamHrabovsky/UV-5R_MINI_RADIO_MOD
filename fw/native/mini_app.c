@@ -1,4 +1,6 @@
-/* Native Mini port, milestone N39: TEXT title shows the frequency and HIGH/LOW power again (timing only in diag).
+/* N41: fresh battery samples and per-side AM/FM indication.
+ * N40: standby airband AM and optional editor-supplied startup photo and sounds.
+ * N39: TEXT title shows the frequency and HIGH/LOW power again (timing only in diag).
  * N38: TEXT tail 100 -> 20 ms; reply-window timing measured (TEXT title, diag).
  * N37: TEXT hunts the other radio's frequency offset (receive offset per try, the
  * working one remembered).
@@ -98,7 +100,7 @@ void mini_diag_reply(void)
     extern bool uart_update_cmd(u8, u8 *, u32);
     u32 d[45];
     unsigned i;
-    d[0] = 0x334e494d; d[1] = 39; d[2] = native_ticks; d[3] = native_chip;
+    d[0] = 0x334e494d; d[1] = 41; d[2] = native_ticks; d[3] = native_chip;
     d[4] = spi_errors;
     d[5] = p33_rx_1byte(R3_PR_OUT) | (p33_rx_1byte(R3_PR_DIR) << 8)
            | (p33_rx_1byte(R3_PR_DIE) << 16);
@@ -497,7 +499,7 @@ static bool in_app(void);
 static bool tune(u32 hz)
 {
     if (!in_app()) radio.narrow = cur_narrow();
-    if (radio.frequency_hz && !radio.transmitting && !radio.am_applied && !radio.wide_range && mini_rf_rx_range(&radio, hz)) {
+    if (radio.frequency_hz && !radio.transmitting && !radio.wide_range && mini_rf_rx_range(&radio, hz)) {
         struct mini_rf_tone t = want_tone;
         if (t.kind > MINI_TONE_DCS_I) t.kind = MINI_TONE_NONE;
         radio.rx_tone = t;
@@ -548,7 +550,7 @@ static bool lbcd_hz(const u8 *b, u32 *hz)
 }
 static bool rx_allowed(u32 hz)
 {
-    return (hz >= 136000000 && hz <= 174000000) || (hz >= 400000000 && hz <= 520000000);
+    return mini_standby_rx(hz);
 }
 static bool channel_load(unsigned n, struct channel *c)
 {
@@ -687,9 +689,16 @@ static void g_backdrop(int y, int h)
         for (xx = 0; xx < 128; ++xx) { u16 v = (src[xx] >> 1) & 0x7bef; *p++ = v >> 8; *p++ = v; }
     }
 }
+#include "mini_media.h"
 static void g_logo(void)
 {
     int yy, xx;
+    unsigned size;
+    const u8 *photo = media_slot(M_PHOTO, &size);
+    if (photo && size == 128 * 128 * 2) {
+        memcpy(strip, photo + sy0 * 256, sizeof(strip));
+        return;
+    }
     for (yy = sy0; yy < sy0 + STRIP_H; ++yy) {
         u8 *p = strip + (yy - sy0) * 256;
         for (xx = 0; xx < 128; ++xx) { u16 v = angel_logo[yy * 128 + xx]; *p++ = v >> 8; *p++ = v; }
@@ -966,7 +975,7 @@ static void draw_band(unsigned i, int top)
         u32 rx = chan ? cp->rx_hz : vfo_hz[i], tx = chan ? cp->tx_hz : vfo_tx_hz(i);
         bool dcs = t.kind == MINI_TONE_DCS_N || t.kind == MINI_TONE_DCS_I || tt.kind == MINI_TONE_DCS_N || tt.kind == MINI_TONE_DCS_I;
         int x = MARGIN;
-        x = g_text(&F5, x, base3, "FM", C_DIM) + F5.w;
+        x = g_text(&F5, x, base3, !tx_here && mini_airband(rx) ? "AM" : "FM", C_DIM) + F5.w;
         x = g_text(&F5, x, base3, high ? "HIGH" : "LOW", C_WHITE) + F5.w;
         if (tx && tx != rx) x = g_text(&F5, x, base3, tx > rx ? "+" : "-", C_WHITE) + F5.w;
         if (t.kind != MINI_TONE_NONE || tt.kind != MINI_TONE_NONE)
@@ -1012,13 +1021,24 @@ static void battery_service(void)
 {
     u32 now = jiffies_msec();
     u8 lv;
+    u32 sample;
+    int delta;
     if (radio.transmitting) { bat_tx_ms = now; return; }
     if ((int)(now - bat_next_ms) < 0 || now - bat_tx_ms < 1500) return;
+    /* Request a conversion of the battery divider. The SDK declines if another
+     * conversion is running. Keep its scan timer out of the acquisition window. */
+    local_irq_disable();
+    adc_enter_occupy_mode(AD_CH_PB3);
+    local_irq_enable();
+    sample = adc_occupy_run();
+    adc_exit_occupy_mode();
+    if (sample < 4 || sample > 1023) return;  /* retry on the next service tick */
     bat_next_ms = now + 500;
-    bat_raw = (u16)(adc_get_value(AD_CH_PB3) >> 2);
-    if (bat_raw == 0) return;                /* not sampled yet */
+    bat_raw = (u16)(sample >> 2);
+    delta = (int)bat_raw * 16 - (int)bat_avg16;
+    /* Round the step toward the sample so even a one-count change converges. */
     if (!bat_avg16) bat_avg16 = (u16)(bat_raw * 16);
-    else bat_avg16 = (u16)(bat_avg16 + ((int)(bat_raw * 16) - (int)bat_avg16) / 8);
+    else bat_avg16 += (delta + (delta < 0 ? -7 : 7)) / 8;
     lv = battery_bars(bat_avg16 / 16u);
     if (bat_level == 0xff) bat_level = lv;
     else if (lv != bat_level) {
@@ -1217,7 +1237,7 @@ static void mode_select(unsigned m)
 }
 /* ---- scan (N23, reworked N25): hold # in standby; the 5RM's app/scan.rs in its carrier mode ----
  * Channels: the stored channels in the current MODE that have scan-add (byte 15 bit 2); if none has it, all of them.
- * The list is read once when the scan starts (a bitmap), so a hop is one channel read. VFO: the VFO's band (136-174 or
+ * The list is read once when the scan starts (a bitmap), so a hop is one channel read. VFO: the starting band (108-136, 136-174 or
  * 400-520 MHz) in STEP steps. Hops use mini_rf_hop (no REG 0x30 off, no settle: no pop) and the speaker is held shut
  * while hopping; it opens only when the scan stops on a signal. Each hop listens 200 ms (400 ms at the start); a
  * signal (carrier and, on a toned channel, the tone) for 5 polls stops it there until it has been gone 5 s.
@@ -1255,6 +1275,7 @@ static void scan_stop(const char *why)
     if (why) set_notice(why);
     mini_rf_poll(&radio);
 }
+static u32 scan_lo, scan_hi;
 static void scan_hop(void)
 {
     radio.hold_mute = true;                   /* nothing from the speaker while hopping */
@@ -1266,7 +1287,7 @@ static void scan_hop(void)
             if (!mini_rf_hop(&radio, ch.rx_hz)) tune_channel();
         }
     } else {
-        u32 hz = vfo_hz[vfo_sel], lo = hz < 300000000u ? 136000000u : 400000000u, hi = lo == 136000000u ? 174000000u : 520000000u;
+        u32 hz = vfo_hz[vfo_sel], lo = scan_lo, hi = scan_hi;
         u32 step = steps_hz[step_idx];
         if (hz < lo || hz > hi) hz = lo;
         if (scan_up) hz = hz + step > hi ? lo : hz + step; else hz = hz < lo + step ? hi : hz - step;
@@ -1279,6 +1300,9 @@ static void scan_hop(void)
 }
 static void scan_start(void)
 {
+    u32 start = vfo_hz[vfo_sel];
+    scan_lo = mini_airband(start) ? MINI_AIR_LOW : start < 300000000u ? MINI_AIR_HIGH : 400000000u;
+    scan_hi = scan_lo == MINI_AIR_LOW ? MINI_AIR_HIGH : scan_lo == MINI_AIR_HIGH ? 174000000u : 520000000u;
     if (mr_mode) {
         scan_build(false);
         if (!scan_count) scan_build(true);
@@ -1297,7 +1321,7 @@ static void scan_service(void)
     if (scr != SCR_STANDBY) { scanning = false; return; }   /* an app (PTT-A) owns the audio now */
     if (radio.transmitting) { scan_stop(0); return; }
     mini_rf_poll(&radio);
-    open = (radio.status & 2) && (radio.rx_tone.kind == MINI_TONE_NONE || radio.tone_matched);
+    open = (radio.status & 2) && (radio.am || radio.rx_tone.kind == MINI_TONE_NONE || radio.tone_matched);
     if (scan_phase == 0) {
         if ((int)(now - scan_until) < 0) return;
         if (open) {
@@ -1417,8 +1441,8 @@ static void key_action(u8 key)
             u32 step = steps_hz[step_idx], hz = radio.frequency_hz;
             hz = key == K_UP ? hz + step : hz - step;
             if (radio.frequency_hz < 200000000) {
-                if (hz > 174000000) hz = 136000000;
-                if (hz < 136000000) hz = 174000000;
+                if (hz > 174000000) hz = MINI_AIR_LOW;
+                if (hz < MINI_AIR_LOW) hz = 174000000;
             } else {
                 if (hz > 520000000) hz = 400000000;
                 if (hz < 400000000) hz = 520000000;
@@ -1606,6 +1630,11 @@ static void tx_end(const char *why)
         else if (roger_mode == 2) { hz = rg_coin_hz; ms = rg_coin_ms; n = 2; }
         else if (roger_mode == 3) { hz = rg_morse_hz; ms = rg_morse_ms; n = 5; }
         else if (roger_mode == 4) { hz = rg_chirp_hz; ms = rg_chirp_ms; n = 3; }
+        u16 custom_hz[50], custom_ms[50];
+        if (roger_mode >= 1 && roger_mode <= 4) {
+            unsigned count = media_roger(M_ROGER + roger_mode - 1, custom_hz, custom_ms);
+            if (count) { hz = custom_hz; ms = custom_ms; n = count; }
+        }
         if (n || ste_on || rptrl) mini_rf_tx_tail(&radio, hz, ms, n, ste_on, rptrl * 100u);
     }
     mini_rf_tx_off(&radio);
@@ -1888,7 +1917,7 @@ static bool api_nor_write(u32 addr, const void *buf, u32 len)
 }
 static bool api_nor_erase_sector(u32 addr) { return nor_erase_app(addr); }
 /* N22: the channel the apps hand back (5RM save_master_vfo / save_master_subaudio). The standby radio only receives
- * 136-174 / 400-520 MHz, so anything else is refused with a notice rather than left untunable. */
+ * 108-174 / 400-520 MHz, so anything else is refused with a notice rather than left untunable. */
 static const char *app_exit_notice;
 static void api_save_master_vfo(u32 hz, u16 code)
 {
@@ -1949,7 +1978,7 @@ static void key_beep(void)
 {
     static const u16 hz = 600, ms = 60;
     if (!beep_mode || radio.audible || radio.transmitting) return;
-    mini_rf_beep(&radio, &hz, &ms, 1);
+    if (!media_play(M_KEY1 + beep_mode - 1)) mini_rf_beep(&radio, &hz, &ms, 1);
     if (scr == SCR_APP && app_cur == AP_TEXT) modem_rx();   /* the beep cycles REG 0x30: put TEXT's modem back to listening */
 }
 #include "app_text.h"
@@ -2413,7 +2442,7 @@ void mini_app_main(void)
         if (!tune_vfo(vfo_hz[vfo_sel])) tune(146520000);
     }
     side_mr[vfo_sel] = mr_mode; side_ch[vfo_sel] = mr_index;
-    if (boot_snd) {                          /* N28: the angel harp: four strums, each higher (C, F, G, high C) */
+    if (boot_snd && !media_play(M_BOOT)) {                          /* N28: the angel harp: four strums, each higher (C, F, G, high C) */
         static const u16 strums[4][4] = {
             {523, 659, 784, 1047}, {698, 880, 1047, 1397}, {784, 988, 1175, 1568}, {1047, 1319, 1568, 2093},
         };
