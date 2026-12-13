@@ -62,7 +62,7 @@ Find the cable's COM port in Device Manager → Ports. The examples use `COM3`. 
 3. **Flash.** The last argument is the image's SHA-256 (also in `firmware\SHA256SUMS.txt`). The tool refuses to send
    a file that doesn't match it.
    ```
-   py tools\mini_fw_update.py COM3 flash firmware\mini-native-n42.ufw 2c916b4480b2f9d41ae90a282a7c9f498bb3495cf76d23c5c6c34dc337384c6c
+   py tools\mini_fw_update.py COM3 flash firmware\mini-native-n44.ufw c73af76664ac9f27555a8d559823d477c2ad49e86e3f0b378776f774cc8ac46f
    ```
    You should see `image ok`, a `PONG`, then read counts scrolling for 3½–4 minutes, then
    `RESULT 0x00 in loader: OK`. **Don't touch the radio or the cable** until it says `Done`. The screen may go dark
@@ -80,16 +80,24 @@ No key combination is needed: the custom firmware listens for updates all the ti
    It should show `"build": ...`, `"rf_chip": "0x4829"` and `"tx_keyed": false`. Only flash when `tx_keyed` is false.
 2. Flash the new image the same way as step 3 above. Your settings, channels and TEXT messages are kept.
 
-The current build is **N42**. It maps five battery bars across the factory-calibrated discharge range and displays the AM or FM mode for each channel row. It receives 108.000–136.000 MHz in AM from the keypad and stored channels, including during scanning. `SETTINGS` → `SYSTEM` → `VERSION` shows the build on the radio.
+The current build is **N44**. A and B each remember their own zone and channel, including after power-off. When upgrading from N42 or earlier, both sides start with the previously saved shared zone. The five-bar battery gauge samples the battery divider continuously. `SETTINGS` → `SYSTEM` → `BATTERY` shows the measured pack voltage, refreshed every half second in receive. A missing reading shows `--`. It receives 108.000–136.000 MHz in AM from the keypad and stored channels, including during scanning. `SETTINGS` → `SYSTEM` → `VERSION` shows the build on the radio.
 
 ## Programming channels
 
 Open `UV_Channels.html` in Chrome or Edge, connect the cable, and use **Read from radio** / **Write to radio**. It
 can also load the built-in Clark County (Nevada) list as a starting point; change it to suit your area.
 
+### Channel arrows and group information (N44)
+
+On the radio, open **Settings → Keys → CH NEXT** and choose **UP** or **DOWN**. In stored-channel mode the chosen key moves to the next populated channel in the active group and wraps from last to first. The other key moves backward and wraps from first to last. Up is the default. This setting applies to manual channel changes on both A and B.
+
+In the group picker, highlight a group and press **V/M** to read its information. Press **V/M** or **EXIT** to return to that row. Press **MENU** in the picker to tune the group.
+
+In `UV_Channels.html`, use **Read my radio**, then **Edit** on a band to write its info screen. Each screen fits five lines of 20 printable characters. **Channel controls** sets the next-channel key and the information for **ALL**. Use **Write to radio** to apply the changes or **Save to file** to keep them in a CSV. The backup downloaded before a write also includes these settings on N44.
+
 ## Startup photo and sounds
 
-Open **Startup photo and sounds** in `UV_Channels.html`, then open `firmware/mini-native-n42.ufw` or a previously personalized image. Editing an N40 image keeps it on N40. Pick a slot, choose your file, and check the preview. Repeat for any other slots. **Restore selected default** restores the built-in asset for that slot.
+Open **Startup photo and sounds** in `UV_Channels.html`, then open `firmware/mini-native-n44.ufw` or a previously personalized image. Editing an N40 image keeps it on N40. Pick a slot, choose your file, and check the preview. Repeat for any other slots. **Restore selected default** restores the built-in asset for that slot.
 
 - **Startup photo** fits the whole picture onto the 128 × 128 display and fills any empty space with black.
 - **Local sounds** accept browser-readable audio, including WAV. The startup sound can last up to 4 seconds, each of the four keypad styles up to 0.4 seconds, and each TEXT notification up to 1 second. The editor converts the recording to 16 kHz mono.
@@ -104,7 +112,7 @@ Click **Save firmware**. In the same flash command shown above, use the download
 | `0`–`9` | Type a frequency (VFO: 6 digits, MHz) or a channel number (3 digits) |
 | `UP` / `DOWN` | Step the frequency, or the next/previous channel |
 | `V/M` | Switch between VFO and channels |
-| `A/B` | Switch between the two sides |
+| `A/B` | Switch sides and recall that side’s zone and channel |
 | `[-]` | Pick a band (MODE); programmable |
 | `MENU` | Apps and settings |
 | `*` | Squelch level; hold = monitor (hold also unlocks the keys) |
@@ -122,7 +130,7 @@ back.
 | ALL CHANNELS | SQL, MIC GAIN, STEP, TOT, TX INHIB, SCAN MD (time / carrier / stop), CH DISP (frequency / name / both) |
 | AUDIO | BEEP, ROGER (roger / coin / Morse K / chirp), STE (squelch tail), RPT TAIL |
 | DISPLAY | LIGHT (screen time-out), AUTO LOCK |
-| KEYS | Side key click and hold, PTT-A, `[-]` click and hold |
+| KEYS | Side key click and hold, PTT-A, `[-]` click and hold, CH NEXT (UP/DOWN) |
 | SYSTEM | TX LOCK (band presets), BOOT SCR, BOOT SND, BATTERY, FREQ ERR, RF CHIP, VERSION, RESET |
 
 ## Troubleshooting

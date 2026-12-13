@@ -16,7 +16,7 @@ static u8 vfo_shift[2];                 /* 0 off, 1 +, 2 - */
 static u16 vfo_offset_khz[2] = {600, 5000};
 static u16 vfo_txtone[2];               /* index into tone_at (0 = none) */
 static u8 mic_gain;                     /* 0 = calibration value, 1..64 = REG 0x7D value 0..63 */
-static bool tx_inhibit, ste_on;
+static bool tx_inhibit, ste_on, down_is_next;
 static u8 scan_mode = 1;                /* 0 TIME, 1 CARRIER, 2 STOP (5RM ScanMd) */
 static u8 ch_disp = 2;                  /* 0 FREQ, 1 NAME, 2 NAME + FREQ */
 static u8 roger_mode;                   /* 0 off, 1 ROGER, 2 COIN, 3 MORSE K, 4 CHIRP */
@@ -60,7 +60,7 @@ static bool cur_busy(void) { return mr_mode ? ch.busy : vfo_busy[vfo_sel]; }
 
 /* ---- MS2 record: magic[4], offset A/B kHz (u16), TX tone A/B (u16 index), flags (narrow A/B, busy A/B, TX inhibit,
  * STE), shift (A bits 0-1, B 2-3), mic, then +1-encoded bytes (0 = default) for scan mode, display, roger, tail,
- * light, auto lock, the five key functions, TX lock, boot screen; 2 reserved; CRC16 of bytes 0-29. ---- */
+ * light, auto lock, the five key functions, TX lock, boot screen and sound, next-channel key; CRC16 of bytes 0-29. ---- */
 static const u8 ext_magic[4] = {'M', 'S', '2', 0};
 static u8 ext_saved[SET_SLOT];
 static bool ext_have;
@@ -78,7 +78,7 @@ static void ext_build(u8 *r)
     r[14] = mic_gain;
     r[15] = scan_mode + 1; r[16] = ch_disp + 1; r[17] = roger_mode + 1; r[18] = rptrl + 1; r[19] = light_mode + 1;
     r[20] = autolock + 1; r[21] = kf_side_sh + 1; r[22] = kf_side_lg + 1; r[23] = kf_ptta + 1; r[24] = kf_band_sh + 1;
-    r[25] = kf_band_lg + 1; r[26] = flock + 1; r[27] = boot_logo + 1; r[28] = boot_snd + 1;
+    r[25] = kf_band_lg + 1; r[26] = flock + 1; r[27] = boot_logo + 1; r[28] = boot_snd + 1; r[29] = down_is_next;
     c = crc16_ccitt(r, 30); r[30] = (u8)c; r[31] = (u8)(c >> 8);
 }
 static void ext_apply(const u8 *r)
@@ -99,6 +99,7 @@ static void ext_apply(const u8 *r)
 #undef EXT_GET
     if (r[27] >= 1 && r[27] <= 2) boot_logo = r[27] == 2;
     if (r[28] >= 1 && r[28] <= 2) boot_snd = r[28] == 2;
+    down_is_next = r[29] == 1;
 }
 /* The newest valid MS2 record in the settings sector (settings_scan only looks at MS1). */
 static bool ext_scan(u8 *out)
@@ -163,7 +164,7 @@ enum {
     IT_SQL, IT_MIC, IT_STEP, IT_TOT, IT_TXINH, IT_SCANMD, IT_CHDISP,
     IT_BEEP, IT_ROGER, IT_STE, IT_RPTRL,
     IT_LIGHT, IT_AUTOLK,
-    IT_SIDE_SH, IT_SIDE_LG, IT_PTTA, IT_BAND_SH, IT_BAND_LG,
+    IT_SIDE_SH, IT_SIDE_LG, IT_PTTA, IT_BAND_SH, IT_BAND_LG, IT_CH_NEXT,
     IT_FLOCK, IT_BOOT, IT_BOOTSND, IT_BATT, IT_FERR, IT_CHIP, IT_VER, IT_RESET, IT_COUNT
 };
 static const char *const it_label[IT_COUNT] = {
@@ -171,7 +172,7 @@ static const char *const it_label[IT_COUNT] = {
     "SQL", "MIC GAIN", "STEP", "TOT", "TX INHIB", "SCAN MD", "CH DISP",
     "BEEP", "ROGER", "STE", "RPT TAIL",
     "LIGHT", "AUTO LOCK",
-    "SIDE-SH", "SIDE-LG", "PTT-A", "[-]-SH", "[-]-LG",
+    "SIDE-SH", "SIDE-LG", "PTT-A", "[-]-SH", "[-]-LG", "CH NEXT",
     "TX LOCK", "BOOT SCR", "BOOT SND", "BATTERY", "FREQ ERR", "RF CHIP", "VERSION", "RESET",
 };
 static const u8 sg_first[SG_COUNT + 1] = {IT_WN, IT_SQL, IT_BEEP, IT_LIGHT, IT_SIDE_SH, IT_FLOCK, IT_COUNT};
@@ -222,6 +223,7 @@ static int it_get(unsigned it)
     case IT_PTTA: return kf_ptta;
     case IT_BAND_SH: return kf_band_sh;
     case IT_BAND_LG: return kf_band_lg;
+    case IT_CH_NEXT: return down_is_next;
     case IT_FLOCK: return flock;
     case IT_BOOT: return boot_logo;
     case IT_BOOTSND: return boot_snd;
@@ -273,6 +275,7 @@ static void it_set(unsigned it, int v)
     case IT_PTTA: kf_ptta = (u8)v; break;
     case IT_BAND_SH: kf_band_sh = (u8)v; break;
     case IT_BAND_LG: kf_band_lg = (u8)v; break;
+    case IT_CH_NEXT: down_is_next = v != 0; break;
     case IT_FLOCK: flock = (u8)v; break;
     case IT_BOOT: boot_logo = v; break;
     case IT_BOOTSND: boot_snd = v; break;
@@ -352,11 +355,16 @@ static void it_value(unsigned it, char *b, unsigned n)
         break;
     case IT_BATT:                                       /* N36: bars and the smoothed 8-bit PB3 reading */
         if (bat_level == 0xff) snprintf(b, n, "--");
-        else if (bat_level == 6) snprintf(b, n, "LOW %u", bat_avg16 / 16u);
-        else snprintf(b, n, "%u/5 %u", bat_level, bat_avg16 / 16u);
+        else {
+            /* Stock divider scale: 43.5 mV per factory ADC count. */
+            unsigned cv = ((u32)bat_avg16 * 435u + 800u) / 1600u;
+            if (bat_level == 6) snprintf(b, n, "LOW %u.%02uV", cv / 100, cv % 100);
+            else snprintf(b, n, "%u/5 %u.%02uV", bat_level, cv / 100, cv % 100);
+        }
         break;
     case IT_CHIP: snprintf(b, n, "0x%04X", radio.chip_id); break;
-    case IT_VER: snprintf(b, n, "N42"); break;
+    case IT_CH_NEXT: snprintf(b, n, "%s", v ? "DOWN" : "UP"); break;
+    case IT_VER: snprintf(b, n, "N44"); break;
     case IT_RESET: snprintf(b, n, "%s", reset_armed ? "SURE? MENU" : ""); break;
     default: b[0] = 0;
     }

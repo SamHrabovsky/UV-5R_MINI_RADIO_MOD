@@ -90,6 +90,7 @@ dialog h2 { margin: 0 0 10px; font-size: 17px; }
 .grid label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
 .grid label.wide, .grid .wide { grid-column: 1 / -1; }
 .grid label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--ink); font-size: 14px; }
+.grid textarea { box-sizing: border-box; width: 100%; resize: vertical; font: inherit; font-size: 15px; color: var(--ink); background: var(--panel-solid); border: 1px solid var(--line); border-radius: 4px; padding: 7px; }
 fieldset { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 0; }
 legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
 #fBands { display: flex; flex-wrap: wrap; gap: 6px 14px; }
@@ -139,14 +140,16 @@ legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
       <input type="search" id="search" placeholder="Search name, frequency or notes" aria-label="Search channels">
       <button id="addCh" class="primary">Add channel</button>
       <button id="newBand">New band</button>
+      <button id="controlsBtn">Channel controls</button>
     </div>
     <details class="panel help">
       <summary>How bands work</summary>
       <ul>
         <li>A band is a set of channels, like Weather or Air. On the radio, press <b>Band</b> to pick one, then hold <b>#</b> to scan it. <b>ALL</b> is always there and scans every channel.</li>
         <li>A scan covers the band's channels that have <b>Scan</b> ticked. Tick a band's bar to tick all of its channels.</li>
-        <li><b>New band</b> makes a band, up to 16. Use <b>Add channel</b> on a band's bar to add a channel to it, <b>Edit</b> to rename it, and <b>Delete</b> to remove it.</li>
+        <li><b>New band</b> makes a band, up to 16. Use <b>Add channel</b> on a band's bar to add a channel to it, <b>Edit</b> to rename it or write its V/M info screen, and <b>Delete</b> to remove it.</li>
         <li>A channel can be in more than one band, so it shows under each one. Click a channel to change its bands. <b>✕</b> deletes the channel.</li>
+        <li>On N44, highlight a band and press <b>V/M</b> to read its information. <b>Channel controls</b> sets the next-channel key and the information for ALL.</li>
         <li>Nothing changes on the radio until you click <b>Write to radio</b>.</li>
       </ul>
     </details>
@@ -199,12 +202,31 @@ legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
   <div class="grid">
     <label>Name on the Band menu (up to 16) <input type="text" id="bName" maxlength="16" placeholder="WEATHER"></label>
     <label>Short name on the main screen (up to 5) <input type="text" id="bShort" maxlength="5" placeholder="WX"></label>
+    <label class="wide">V/M group information
+      <textarea id="bInfo" rows="5" aria-describedby="bInfoHint"></textarea>
+      <span id="bInfoHint">The radio wraps text across five lines of 20 characters. Enter starts a new line.</span>
+    </label>
   </div>
   <p id="bandErr" class="formErr" role="alert"></p>
   <div class="actions">
     <button id="bandCancel">Cancel</button>
     <button id="bandOk" class="primary">Save band</button>
   </div>
+</dialog>
+
+<dialog id="controlsDlg" aria-labelledby="controlsTitle">
+  <h2 id="controlsTitle">Channel controls</h2>
+  <div class="grid">
+    <label class="wide">Next stored channel
+      <select id="nextKey"><option value="up">Up advances · Down goes back</option><option value="down">Down advances · Up goes back</option></select>
+    </label>
+    <label class="wide">V/M information for ALL
+      <textarea id="allInfo" rows="5" aria-describedby="allInfoHint"></textarea>
+      <span id="allInfoHint">Up to five lines of 20 characters. Use Edit on a band to set its own information.</span>
+    </label>
+  </div>
+  <p id="controlsErr" class="formErr" role="alert"></p>
+  <div class="actions"><button id="controlsCancel">Cancel</button><button id="controlsSave" class="primary">Save controls</button></div>
 </dialog>
 
 <dialog id="bandDelDlg" aria-labelledby="bandDelTitle">
@@ -233,7 +255,7 @@ legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
 
 <dialog id="mediaDlg" aria-labelledby="mTitle">
   <h2 id="mTitle">Startup photo and sounds</h2>
-  <p>Open <b>mini-native-n42.ufw</b> or a personalized N42 image. You can also edit existing N40 and N41 images. Save your changes as a firmware file and install it with the usual updater.</p>
+  <p>Open <b>mini-native-n44.ufw</b> or a personalized N44 image. You can also edit existing N40 through N43 images. Save your changes as a firmware file and install it with the usual updater.</p>
   <p><label>Firmware file <input type="file" id="mBase" accept=".ufw"></label></p>
   <p><label>Photo or sound <select id="mSlot"></select></label></p>
   <p id="mHint" class="muted"></p>
@@ -266,6 +288,81 @@ const CTCSS_CODES = [670, 693, 719, 744, 770, 797, 825, 854, 885, 915, 948, 974,
 const MAX_CHANNELS = 1000, REC = 32, SECTOR_CH = 128;
 // Band records sit in the spare slots after the last channel; the firmware reads them from there.
 const BAND_SLOT = 1000, MAX_BANDS = 16, BAND_MARK = 0x42, RECORDS = BAND_SLOT + MAX_BANDS, TABLE_BYTES = RECORDS * REC;
+// N44 cable image. ALL is record 0. Each named group's record carries its
+// name so an older editor moving a band cannot attach the wrong note to it.
+const INFO_BYTES = 2048, INFO_CHUNK = 512, INFO_COLS = 20, INFO_LINES = 5, INFO_REC = 116;
+const PROFILE_BYTES = TABLE_BYTES + INFO_BYTES;
+const CMD_INFO_READ = 0x49, CMD_INFO_WRITE = 0x5a;
+const defaultControls = () => ({ next: "up", all: "" });
+
+function infoRows(text) {
+  if (typeof text !== "string" || /[^\x20-\x7e\n]/.test(text)) throw new Error("Use plain keyboard characters and line breaks for group information.");
+  const rows = [];
+  for (let line of text.trimEnd().split("\n")) {
+    while (line.length > INFO_COLS) {
+      const space = line.lastIndexOf(" ", INFO_COLS);
+      const split = space > 0 ? space : INFO_COLS;
+      rows.push(line.slice(0, split));
+      line = line.slice(split).trimStart();
+    }
+    rows.push(line);
+  }
+  if (rows.length > INFO_LINES) throw new Error("The info screen fits five lines of 20 characters. Shorten the text or remove a line break.");
+  return rows;
+}
+function encodeInfo(bandList, controls) {
+  const b = new Uint8Array(INFO_BYTES).fill(255);
+  b[0] = controls.next === "down" ? 1 : 0;
+  const write = (at, text) => { for (let k = 0; k < text.length; k++) b[at + k] = text.charCodeAt(k); };
+  [{name: "ALL", info: controls.all}, ...bandList].forEach((band, i) => {
+    if (!band.info) return;
+    const at = 16 + i * INFO_REC;
+    write(at, band.name.slice(0, 16));
+    infoRows(band.info).forEach((line, k) => write(at + 16 + k * INFO_COLS, line));
+  });
+  return b;
+}
+function decodeInfo(table, bandList) {
+  const controls = defaultControls();
+  if (table.length !== PROFILE_BYTES) return controls;
+  const b = table.subarray(TABLE_BYTES);
+  controls.next = b[0] === 1 ? "down" : "up";
+  const read = (at, n) => {
+    let s = "";
+    for (const c of b.subarray(at, at + n)) {
+      if (c === 255 || !c) break;
+      s += c >= 32 && c <= 126 ? String.fromCharCode(c) : "?";
+    }
+    return s;
+  };
+  ["ALL", ...bandList.map(band => band.name)].forEach((name, i) => {
+    const at = 16 + i * INFO_REC;
+    if (read(at, 16) !== name) return;
+    const note = Array.from({length: INFO_LINES}, (_, k) => read(at + 16 + k * INFO_COLS, INFO_COLS)).join("\n").trimEnd();
+    if (i) bandList[i - 1].info = note;
+    else controls.all = note;
+  });
+  return controls;
+}
+async function readInfo(link) {
+  const info = new Uint8Array(INFO_BYTES);
+  for (let off = 0; off < INFO_BYTES; off += INFO_CHUNK) {
+    let reply;
+    try { reply = await link.send(CMD_INFO_READ, off); }
+    catch (e) { if (!off && e.radioCode === 3) return null; throw e; }
+    if (reply.data.length !== INFO_CHUNK) throw new Error("Incomplete group information from the radio.");
+    info.set(reply.data, off);
+  }
+  return info;
+}
+async function writeInfo(link, info) {
+  for (let off = 0; off < INFO_BYTES; off += INFO_CHUNK)
+    await link.send(CMD_INFO_WRITE, off, info.subarray(off, off + INFO_CHUNK), 5000);
+  const back = await readInfo(link);
+  if (!back || !sameBytes(info, back)) throw new Error("The radio's group information or channel key failed read-back verification.");
+}
+
+
 const OLD_TABLE_BYTES = MAX_CHANNELS * REC;
 const REQUIRED = ["Location", "Name", "Frequency", "Duplex", "Offset", "Tone", "rToneFreq", "cToneFreq", "DtcsCode", "DtcsPolarity", "RxDtcsCode", "Mode", "Skip", "Power", "Comment"];
 const CSV_HEADER = ["Location", "Name", "Frequency", "Duplex", "Offset", "Tone", "rToneFreq", "cToneFreq", "DtcsCode", "DtcsPolarity", "RxDtcsCode", "CrossMode", "Mode", "TStep", "Skip", "Power", "Comment", "URCALL", "RPT1CALL", "RPT2CALL", "DVCODE"];
@@ -384,17 +481,24 @@ function channelsFromCsv(text) {
   const missing = REQUIRED.filter(h => !(h in col));
   if (missing.length) throw new Error("That doesn't look like a channel list. It's missing these columns: " + missing.join(", ") + ".");
   const chans = [], seen = new Set(), bandNames = [];
-  let bandList = null;
+  let bandList = null, savedControls = null;
   parsed.rows.slice(1).forEach((row, i) => {
     if (row.fields.length === 1 && !row.fields[0].trim()) return;
     const get = h => h in col ? unquote(row.fields[col[h]] ?? "") : "";
+    if (get("BandList") && !bandList) bandList = get("BandList");
+    if (get("ChannelControls") && !savedControls) {
+      try { savedControls = JSON.parse(get("ChannelControls")); }
+      catch (e) { throw new Error("The saved channel controls are invalid."); }
+      if (!savedControls || !["up", "down"].includes(savedControls.next) || !Array.isArray(savedControls.notes))
+        throw new Error("The saved channel controls are invalid.");
+    }
+    if (!get("Location") && get("ChannelControls") && !get("Frequency") && !get("Name")) return;
     const num = Number(get("Location"));
     if (!Number.isInteger(num) || num < 1 || num > MAX_CHANNELS) throw new Error(`Line ${i + 2}: channel number "${get("Location")}" isn't 1 to ${MAX_CHANNELS}.`);
     if (seen.has(num)) throw new Error(`Channel ${num} appears twice in that file.`);
     seen.add(num);
     let codes;
     try { codes = codesFromCsv(get); } catch (e) { throw new Error(`Line ${i + 2}: ${e.message.replace(/\.$/, "")}.`); }
-    if (get("BandList") && !bandList) bandList = get("BandList");
     const names = get("Bands").split("|").map(s => s.trim()).filter(Boolean);
     names.forEach(n => { if (!bandNames.includes(n)) bandNames.push(n); });
     chans.push({
@@ -403,7 +507,7 @@ function channelsFromCsv(text) {
       bandNames: names, extra: null, csvRow: row,
     });
   });
-  if (!chans.length) throw new Error("That file has no channels.");
+  if (!chans.length && !savedControls) throw new Error("That file has no channels.");
   let bands, fromFile = "Bands" in col;
   if (fromFile) {
     bands = bandList ? bandList.split("|").filter(Boolean).map(s => { const [name, short] = s.split("="); return { name: name.trim(), short: (short || name).trim().slice(0, 5) }; })
@@ -416,7 +520,13 @@ function channelsFromCsv(text) {
     for (const c of chans) c.bands = clarkMask(c.num);
   }
   for (const c of chans) { c.fileBands = c.bands; delete c.bandNames; }
-  return { parsed, col, chans, bands, fromFile };
+  const controls = defaultControls();
+  if (savedControls) {
+    controls.next = savedControls.next;
+    controls.all = infoRows(savedControls.all).join("\n");
+    bands.forEach((b, i) => { b.info = infoRows(savedControls.notes[i] ?? "").join("\n"); });
+  }
+  return { parsed, col, chans, bands, fromFile, controls };
 }
 
 function powerRawFromText(t) {
@@ -502,10 +612,11 @@ function decodeBands(t) {
   return out;
 }
 
-function buildTable(list, bandList) {
-  const t = new Uint8Array(TABLE_BYTES).fill(0xFF);
+function buildTable(list, bandList, controls = defaultControls()) {
+  const t = new Uint8Array(PROFILE_BYTES).fill(0xFF);
   for (const c of list) t.set(encode(c), (c.num - 1) * REC);
   (bandList || []).forEach((b, i) => t.set(encodeBand(b), (BAND_SLOT + i) * REC));
+  t.set(encodeInfo(bandList || [], controls), TABLE_BYTES);
   return t;
 }
 
@@ -514,7 +625,7 @@ function buildTable(list, bandList) {
    match. A radio with no bands on it yet gets the Clark County bands by channel number. */
 function channelsFromTable(t, ref) {
   let bandList = decodeBands(t);
-  const defaulted = !bandList.length;
+  const defaulted = !bandList.length && t.length !== PROFILE_BYTES;
   if (defaulted) bandList = clarkBands();
   const refByNum = new Map(ref.map(c => [c.num, c]));
   const out = [];
@@ -532,7 +643,7 @@ function channelsFromTable(t, ref) {
     c.edited = true;
     out.push(c);
   }
-  return { list: out, bands: bandList, defaulted };
+  return { list: out, bands: bandList, defaulted, controls: decodeInfo(t, bandList) };
 }
 
 function validate(c) {
@@ -658,7 +769,7 @@ class Link {
       await this.writer.write(frame);
       const r = await this.recvFrame(performance.now() + timeoutMs);
       if (!r) continue;
-      if (r.cmd === CMD_ERROR) { const e = new Error(`The radio refused a command (error ${r.data[0]}).`); e.refused = true; throw e; }
+      if (r.cmd === CMD_ERROR) { const e = new Error(`The radio refused a command (error ${r.data[0]}).`); e.refused = true; e.radioCode = r.data[0]; throw e; }
       if (r.cmd !== cmd || r.addr !== addr) continue;
       return r;
     }
@@ -678,7 +789,11 @@ class Link {
       t.set(r.data, n * REC);
       if (onProgress && n % 8 === 0) onProgress(n / RECORDS);
     }
-    return t;
+    const info = await readInfo(this);
+    if (!info) return t;  // N43 and earlier have the original table only
+    const profile = new Uint8Array(PROFILE_BYTES);
+    profile.set(t); profile.set(info, TABLE_BYTES);
+    return profile;
   }
 
   async readSector(s) {
@@ -735,6 +850,7 @@ async function writeSectors(link, target, sectors, onProgress) {
 
 /* ---------- app state ---------- */
 const $ = id => document.getElementById(id);
+let controls = defaultControls();
 let chans = [], bands = [], csvBase = null, sourceName = "", dirty = false, radioTable = null, busy = false, port = null, editing = null, loaded = false;
 const serialOk = "serial" in navigator;
 
@@ -746,13 +862,14 @@ function setNotice(msg, kind, undo) {
 function setDirty(v) { dirty = v; $("source").textContent = sourceName ? "Editing: " + sourceName + (dirty ? " (not saved or written yet)" : "") : ""; }
 function setBusy(v) {
   busy = v;
-  for (const id of ["uploadBtn", "saveCsv", "addCh", "newBand", "changeList", "startRadio", "startBuiltin", "mediaBtn", "quickBtn", "startQuick", "qRead", "qWrite", "qDefaults", "qClose"]) $(id).disabled = v || (!loaded && (id === "uploadBtn" || id === "saveCsv"));
+  for (const id of ["uploadBtn", "saveCsv", "addCh", "newBand", "controlsBtn", "changeList", "startRadio", "startBuiltin", "mediaBtn", "quickBtn", "startQuick", "qRead", "qWrite", "qDefaults", "qClose"]) $(id).disabled = v || (!loaded && (id === "uploadBtn" || id === "saveCsv"));
   if (!serialOk) $("uploadBtn").disabled = $("startRadio").disabled = $("qRead").disabled = $("qWrite").disabled = true;
   $("prog").classList.toggle("hidden", !v); if (!v) $("prog").value = 0;
 }
 const progress = f => { $("prog").value = Math.round(f * 100); };
 
 function showList(list, bandList, base, label, opts = {}) {
+  controls = opts.controls || base?.controls || defaultControls();
   chans = list; bands = bandList; csvBase = base; sourceName = label; radioTable = opts.radio || null; loaded = true;
   $("start").classList.add("hidden"); $("work").classList.remove("hidden"); $("changeList").classList.remove("hidden");
   $("search").value = "";
@@ -902,6 +1019,7 @@ function openBandDialog(i) {
   bandEditing = i;
   const b = i >= 0 ? bands[i] : { name: "", short: "" };
   $("bandTitle").textContent = i >= 0 ? `Edit band ${b.name}` : "New band";
+  $("bInfo").value = b.info || "";
   $("bName").value = b.name; $("bShort").value = b.short; $("bandErr").textContent = "";
   $("bandDlg").showModal();
 }
@@ -910,12 +1028,15 @@ function saveBand() {
   const err = !name ? "Give the band a name." : !/^[\x20-\x7E]+$/.test(name + short) ? "Use plain keyboard characters only."
     : bands.some((b, i) => b.name === name && i !== bandEditing) ? `There's already a band called ${name}.` : "";
   if (err) { $("bandErr").textContent = err; return; }
+  let info;
+  try { info = infoRows($("bInfo").value).join("\n"); }
+  catch (e) { $("bandErr").textContent = e.message; return; }
   const undo = snapshot();
   if (bandEditing >= 0) {
-    bands[bandEditing] = { name, short };
+    bands[bandEditing] = { name, short, info };
     setNotice(`Saved band ${name}.`, "ok", undo);
   } else {
-    bands.push({ name, short });
+    bands.push({ name, short, info });
     openSecs.add("b" + (bands.length - 1) + name);
     setNotice(`Made band ${name}. Use Add channel on its bar to add channels to it.`, "ok", undo);
   }
@@ -970,12 +1091,14 @@ function exportCsv() {
   const eol = csvBase ? (csvBase.parsed.rows[0].eol || "\r\n") : "\r\n";
   let headLine = csvBase ? csvBase.parsed.rows[0].fields.join(",") + csvBase.parsed.rows[0].eol : header.join(",") + eol;
   const crossCol = header.includes("CrossMode");
-  const extra = ["Bands", "BandList"].filter(h => !header.includes(h));
+  const extra = ["Bands", "BandList", "ChannelControls"].filter(h => !header.includes(h));
   const outHeader = [...header, ...extra];
   if (extra.length) headLine = headLine.replace(/\r?\n?$/, m => "," + extra.join(",") + (m || eol));
   const bandsIdx = outHeader.indexOf("Bands"), listIdx = outHeader.indexOf("BandList");
   const bandList = bands.map(b => b.name + "=" + b.short).join("|");
   const namesOf = c => bands.filter((b, i) => c.bands >> i & 1).map(b => b.name).join("|");
+  const controlsIdx = outHeader.indexOf("ChannelControls");
+  const controlsText = quote(JSON.stringify({ ...controls, notes: bands.map(b => b.info || "") }));
   let lost = 0;
   const sorted = chans.slice().sort((a, b) => a.num - b.num);
   const lines = sorted.map((c, row) => {
@@ -995,8 +1118,14 @@ function exportCsv() {
     }
     f[bandsIdx] = quote(namesOf(c));
     f[listIdx] = row === 0 ? quote(bandList) : "";
+    f[controlsIdx] = row === 0 ? controlsText : "";
     return f.join(",") + (c.csvRow && !c.edited ? (c.csvRow.eol || eol) : eol);
   });
+  if (!lines.length) {
+    const meta = outHeader.map(() => "");
+    meta[listIdx] = quote(bandList); meta[controlsIdx] = controlsText;
+    lines.push(meta.join(",") + eol);
+  }
   exportCsv.lost = lost;
   return (csvBase ? csvBase.parsed.bom : "") + headLine + lines.join("");
 }
@@ -1137,7 +1266,22 @@ function diffSummary(current, target) {
   const bandBytes = t => t.subarray(BAND_SLOT * REC, RECORDS * REC);
   const bandsChanged = !sameBytes(bandBytes(current), bandBytes(target));
   if (bandsChanged) lines.unshift("Bands: " + (bands.map(b => b.name).join(", ") || "none"));
-  return { lines, changed, added, removed, bandsChanged };
+  const controlsChanged = !sameBytes(current.subarray(TABLE_BYTES), target.subarray(TABLE_BYTES));
+  if (controlsChanged) {
+    const oldBands = decodeBands(current), newBands = decodeBands(target);
+    const oldKeys = decodeInfo(current, oldBands), newKeys = decodeInfo(target, newBands);
+    const infoChanges = [];
+    if (oldKeys.next !== newKeys.next) infoChanges.push("Next channel key: " + newKeys.next.toUpperCase());
+    if (oldKeys.all !== newKeys.all) infoChanges.push("ALL group information updated");
+    const oldNotes = new Map(oldBands.map(b => [b.name, b.info || ""]));
+    for (const band of newBands) {
+      if ((oldNotes.get(band.name) || "") !== (band.info || "")) infoChanges.push(band.name + " group information updated");
+      oldNotes.delete(band.name);
+    }
+    for (const [name, note] of oldNotes) if (note) infoChanges.push(name + " group information removed");
+    lines.unshift(...(infoChanges.length ? infoChanges : ["Group information updated"]));
+  }
+  return { lines, changed, added, removed, bandsChanged, controlsChanged };
 }
 
 function checkAll() {
@@ -1145,7 +1289,7 @@ function checkAll() {
     const err = validate(c);
     if (err) throw new Error(err);
   }
-  return buildTable(chans, bands);
+  return buildTable(chans, bands, controls);
 }
 
 async function readRadioTable() {
@@ -1163,7 +1307,7 @@ async function readFromRadio() {
     const table = await readRadioTable();
     const base = channelsFromCsv(BUILTIN_CSV);
     const r = channelsFromTable(table, base.chans);
-    showList(r.list, r.bands, base, "your radio", { radio: table, dirty: r.defaulted });
+    showList(r.list, r.bands, base, "your radio", { radio: table, dirty: r.defaulted, controls: r.controls });
     setNotice(r.defaulted
       ? `Read ${r.list.length} channels. The radio has no bands yet, so these are the Clark County bands by channel number. Change them as you like, then click Write to radio.`
       : `Read ${r.list.length} channels and ${r.bands.length} bands. Edit them below, then click Write to radio.`, "ok");
@@ -1182,6 +1326,11 @@ async function startUpload() {
   setNotice("Reading the radio to see what would change...");
   try {
     const current = await readRadioTable();
+    if (current.length === TABLE_BYTES) {
+      if (controls.next === "down" || controls.all || bands.some(b => b.info))
+        throw new Error("Install N44 on the Mini before writing group information or changing the channel keys.");
+      target = target.slice(0, TABLE_BYTES);
+    }
     radioTable = current;
     render();
     const d = diffSummary(current, target);
@@ -1192,6 +1341,7 @@ async function startUpload() {
     if (d.added) parts.push(`${d.added} added`);
     if (d.removed) parts.push(`${d.removed} removed`);
     if (d.bandsChanged) parts.push("bands updated");
+    if (d.controlsChanged) parts.push("group info or keys updated");
     $("confirmText").textContent = parts.join(", ") + ". The radio will match this list exactly.";
     const list = $("diffList"); list.textContent = "";
     for (const l of d.lines.slice(0, 200)) { const li = document.createElement("li"); li.textContent = l; list.append(li); }
@@ -1217,6 +1367,8 @@ async function finishUpload() {
       const sectors = touchedSectors(current, target);
       wrote = true;
       const bad = await writeSectors(link, target, sectors, f => progress(0.3 + f * 0.7));
+      if (!bad.length && !sameBytes(target.subarray(TABLE_BYTES), current.subarray(TABLE_BYTES)))
+        await writeInfo(link, target.subarray(TABLE_BYTES));
       await link.end();
       return { sectors, bad, current };
     });
@@ -1238,12 +1390,12 @@ async function openFile(file) {
   try {
     if (/\.bin$/i.test(file.name)) {
       const raw = new Uint8Array(await file.arrayBuffer());
-      if (raw.length !== TABLE_BYTES && raw.length !== OLD_TABLE_BYTES) throw new Error(`That backup is ${raw.length} bytes, not the ${TABLE_BYTES} a channel backup should be.`);
-      const data = new Uint8Array(TABLE_BYTES).fill(0xFF);
+      if (![PROFILE_BYTES, TABLE_BYTES, OLD_TABLE_BYTES].includes(raw.length)) throw new Error("Unrecognized channel backup size.");
+      const data = new Uint8Array(Math.max(raw.length, TABLE_BYTES)).fill(0xFF);
       data.set(raw);
       const base = channelsFromCsv(BUILTIN_CSV);
       const r = channelsFromTable(data, base.chans);
-      showList(r.list, r.bands, base, file.name, { dirty: true });
+      showList(r.list, r.bands, base, file.name, { dirty: true, controls: r.controls });
     } else {
       loadCsvText(await file.text(), file.name);
     }
@@ -1409,7 +1561,9 @@ const mediaSize = mediaSlots.reduce((n, slot) => n + 4 + slot[1], 0);
 const mediaBuilds = new Map([
   ["a70cba5bd2b19c384a00fb6d2457ff053fb0820d6dcb374a819f20505b5ab24f", "n40"],
   ["a8c010dc282323214884686e62d4fda03d3f8db4c6d7cd0f9a0ffd587e78203b", "n41"],
-  ["2c916b4480b2f9d41ae90a282a7c9f498bb3495cf76d23c5c6c34dc337384c6c", "n42"]
+  ["2c916b4480b2f9d41ae90a282a7c9f498bb3495cf76d23c5c6c34dc337384c6c", "n42"],
+  ["fa7334148b09d43206b4cef48eaa515842204e5e2499ad52583e28d3ba4bfc99", "n43"],
+  ["c73af76664ac9f27555a8d559823d477c2ad49e86e3f0b378776f774cc8ac46f", "n44"]
 ]);
 const mediaRate = 16000;
 const mediaView = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -1476,7 +1630,7 @@ function mediaPack(fw, defaults = false) {
   return out;
 }
 async function mediaOpen(original) {
-  const invalid = () => new Error("Choose an N40, N41 or N42 image supplied with this editor, or a personalized copy.");
+  const invalid = () => new Error("Choose an image from builds N40 through N44 supplied with this editor, or a personalized copy.");
   if (original.length !== 520704) throw invalid();
   const head = mediaXor(original.slice(0, 64), 0xffff);
   const count = mediaView(head).getUint16(8, true), tableEnd = 64 + 80 * count;
@@ -1632,7 +1786,7 @@ $("mBase").addEventListener("change", e => {
   const file = e.target.files[0]; e.target.value = "";
   if (!file) return;
   mediaAction(async () => {
-    if (file.size !== 520704) throw new Error("Choose a UV-5R Mini N40, N41 or N42 firmware image.");
+    if (file.size !== 520704) throw new Error("Choose a UV-5R Mini N40 through N44 firmware image.");
     mediaFirmware = await mediaOpen(new Uint8Array(await file.arrayBuffer()));
     mediaClearResult();
     return "Opened " + file.name + ". Select the photo or sound to edit.";
@@ -1670,6 +1824,16 @@ $("startBuiltin").addEventListener("click", () => {
 $("changeList").addEventListener("click", () => { if (okToLeave()) { showStart(); setNotice("Pick where to start."); } });
 $("search").addEventListener("input", render);
 $("addCh").addEventListener("click", () => openEditor(null, -1));
+$("controlsBtn").addEventListener("click", () => {
+  $("nextKey").value = controls.next; $("allInfo").value = controls.all;
+  $("controlsErr").textContent = ""; $("controlsDlg").showModal();
+});
+$("controlsCancel").addEventListener("click", () => $("controlsDlg").close());
+$("controlsSave").addEventListener("click", () => {
+  try { controls = {next: $("nextKey").value, all: infoRows($("allInfo").value).join("\n")}; }
+  catch (e) { $("controlsErr").textContent = e.message; return; }
+  setDirty(true); $("controlsDlg").close(); setNotice("Saved channel controls in this list.", "ok");
+});
 $("newBand").addEventListener("click", () => openBandDialog(-1));
 $("bandOk").addEventListener("click", saveBand);
 $("bandCancel").addEventListener("click", () => $("bandDlg").close());

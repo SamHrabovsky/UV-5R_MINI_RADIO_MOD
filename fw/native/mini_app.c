@@ -1,4 +1,6 @@
-/* N42: five battery bars across the calibrated discharge range.
+/* N44: configurable channel arrows and per-group information screens.
+ * N43: independent A/B zones and continuous battery measurements.
+ * N42: five battery bars across the calibrated discharge range.
  * N41: fresh battery samples and per-side AM/FM indication.
  * N40: standby airband AM and optional editor-supplied startup photo and sounds.
  * N39: TEXT title shows the frequency and HIGH/LOW power again (timing only in diag).
@@ -101,7 +103,7 @@ void mini_diag_reply(void)
     extern bool uart_update_cmd(u8, u8 *, u32);
     u32 d[45];
     unsigned i;
-    d[0] = 0x334e494d; d[1] = 42; d[2] = native_ticks; d[3] = native_chip;
+    d[0] = 0x334e494d; d[1] = 44; d[2] = native_ticks; d[3] = native_chip;
     d[4] = spi_errors;
     d[5] = p33_rx_1byte(R3_PR_OUT) | (p33_rx_1byte(R3_PR_DIR) << 8)
            | (p33_rx_1byte(R3_PR_DIE) << 16);
@@ -214,6 +216,14 @@ static bool nor_read(u32 addr, u8 *buf, unsigned n)
 }
 
 /* ---- Native settings store: append-only 32-byte records in one dedicated sector. ---- */
+/* Two independently owned group-info banks. The supplied factory backup has
+ * these sectors erased. Only blank banks or banks with our magic are claimed. */
+#define ZONE_BANK_A 0xC000u
+#define ZONE_BANK_B 0xD000u
+static bool zone_region(u32 addr, unsigned n)
+{
+    return addr >= ZONE_BANK_A && addr < ZONE_BANK_B + 4096 && n <= ZONE_BANK_B + 4096 - addr;
+}
 #define SET_SECTOR 0xFE000u
 #define SET_SLOT 32u
 #define SET_SLOTS (0x1000u / SET_SLOT)
@@ -289,7 +299,7 @@ static bool nor_erase_settings(void)
 }
 static bool nor_program(u32 addr, const u8 *b, unsigned n)
 {
-    if (!(set_in_sector(addr, n) || app_in_region(addr, n) || cps_in_region(addr, n)) || (addr & 0xff) + n > 256) return false;
+    if (!(set_in_sector(addr, n) || app_in_region(addr, n) || cps_in_region(addr, n) || zone_region(addr, n)) || (addr & 0xff) + n > 256) return false;
     if (!nor_wren()) return false;
     nor_addr_cmd(0x02, addr);
     while (n--) if (spi_send_byte(SPI1, *b++)) ++nor_errors;
@@ -299,7 +309,7 @@ static bool nor_program(u32 addr, const u8 *b, unsigned n)
 /* Sector erase inside the app data region or the CPS regions only. */
 static bool nor_erase_app(u32 addr)
 {
-    if ((addr & 0xfff) || !(app_in_region(addr, 0x1000) || cps_in_region(addr, 0x1000))) return false;
+    if ((addr & 0xfff) || !(app_in_region(addr, 0x1000) || cps_in_region(addr, 0x1000) || zone_region(addr, 0x1000))) return false;
     if (!nor_wren()) return false;
     nor_addr_cmd(0x20, addr);
     nor_deselect();
@@ -537,7 +547,7 @@ static struct channel ch;
 static struct channel ch_other;        /* the inactive side's channel, for display */
 static bool side_mr[2];                /* per side: channel mode */
 static u16 side_ch[2];
-static u8 chan_mode;                   /* MODE: 0 = ALL, 1..16 = band (custom firmware app/modes.rs) */
+static u8 side_zone[2];                   /* MODE: 0 = ALL, 1..16 = band (custom firmware app/modes.rs) */
 static bool lbcd_hz(const u8 *b, u32 *hz)
 {
     u32 v = 0; int i;
@@ -587,7 +597,11 @@ static void tune_channel(void)
     tune(ch.rx_hz);
     if (ch.tone_bad) set_notice("BAD CH TONE");
 }
-static bool in_mode(const struct channel *c) { return !chan_mode || (c->bands & (1u << (chan_mode - 1))); }
+static bool in_mode(const struct channel *c)
+{
+    unsigned zone = side_zone[vfo_sel];
+    return !zone || (c->bands & (1u << (zone - 1)));
+}
 static bool channel_step(int dir, bool from_start)
 {
     unsigned k, idx;
@@ -715,7 +729,7 @@ static void strip_send(void)
     }
     put(LCD_CS, 1);
 }
-enum { SCR_BOOT, SCR_STANDBY, SCR_MENU, SCR_LAUNCH, SCR_MODE, SCR_APP, SCR_PROG };
+enum { SCR_BOOT, SCR_STANDBY, SCR_MENU, SCR_LAUNCH, SCR_MODE, SCR_APP, SCR_PROG, SCR_ZONE_INFO };
 static u8 scr = SCR_BOOT;
 static bool in_app(void) { return scr == SCR_APP; }
 static void draw_screen(void);
@@ -899,8 +913,10 @@ static u8 band_count;
 static char band_name[MAX_BANDS][17], band_short[MAX_BANDS][6];
 static unsigned mode_sel;
 static void mode_label(unsigned i, char *b, unsigned n) { snprintf(b, n, "%s", i == 0 ? "ALL" : band_name[i - 1]); }
-static void mode_value(unsigned i, char *b, unsigned n) { snprintf(b, n, "%s", i == chan_mode ? "*" : ""); }
-static void draw_mode(void) { draw_list("MODE", band_count + 1u, mode_sel, false, mode_label, mode_value); }
+static void mode_value(unsigned i, char *b, unsigned n) { snprintf(b, n, "%s", i == side_zone[vfo_sel] ? "*" : ""); }
+static void zone_info_open(void);
+static void draw_zone_info(void);
+static void draw_mode(void) { draw_list("MODE   V/M INFO", band_count + 1u, mode_sel, false, mode_label, mode_value); }
 /* PC programming session (the custom firmware's ui::cps programming screen). */
 static void draw_prog(void)
 {
@@ -913,7 +929,8 @@ static void draw_prog(void)
 }
 static const char *mode_short(void)
 {
-    if (chan_mode && chan_mode <= band_count) return band_short[chan_mode - 1][0] ? band_short[chan_mode - 1] : "BAND";
+    u8 zone = side_zone[vfo_sel];
+    if (zone && zone <= band_count) return band_short[zone - 1][0] ? band_short[zone - 1] : "BAND";
     return mr_mode ? "MR" : "VFO";
 }
 
@@ -998,11 +1015,34 @@ static u16 bat_raw, bat_avg16;           /* last 8-bit sample, smoothed x16 */
 static u8 bat_level = 0xff, bat_pending = 0xff, bat_pending_n; /* 0..5 bars, 6 = critical; 0xff = not measured */
 static u32 bat_next_ms, bat_note_ms, bat_tx_ms;
 static bool bat_blink;
+static u8 bat_misses;
+/* The BR23 scanner calls this weak SDK hook in its ADC interrupt with the
+ * channel that actually completed. Publish each batch of 16 PB3 conversions
+ * in sixteenths of a factory count (one factory count = four ADC counts). */
+static volatile u16 bat_latest16;
+u8 adc_io_reuse_exit(u32 channel)
+{
+    static unsigned sum, count;
+    if (channel == AD_CH_PB3) {
+        unsigned sample = JL_ADC->RES;
+        if (sample >= 4 && sample <= 1023) {
+            sum += sample;
+            if (++count == 16) {
+                bat_latest16 = (u16)((sum + 2) / 4);
+                sum = count = 0;
+            }
+        } else {
+            sum = count = 0;
+        }
+    }
+    return 0;
+}
 static void battery_init(void)
 {
     u8 t[6];
     gpio_set_direction(IO_PORTB_03, 1);
     gpio_set_die(IO_PORTB_03, 0);
+    gpio_set_dieh(IO_PORTB_03, 0);
     gpio_set_pull_up(IO_PORTB_03, 0);
     gpio_set_pull_down(IO_PORTB_03, 0);
     adc_add_sample_ch(AD_CH_PB3);
@@ -1026,23 +1066,29 @@ static void battery_service(void)
 {
     u32 now = jiffies_msec();
     u8 lv;
-    u32 sample;
+    u16 sample16;
     int delta;
-    if (radio.transmitting) { bat_tx_ms = now; return; }
-    if ((int)(now - bat_next_ms) < 0 || now - bat_tx_ms < 1500) return;
-    /* Request a conversion of the battery divider. The SDK declines if another
-     * conversion is running. Keep its scan timer out of the acquisition window. */
-    local_irq_disable();
-    adc_enter_occupy_mode(AD_CH_PB3);
-    local_irq_enable();
-    sample = adc_occupy_run();
-    adc_exit_occupy_mode();
-    if (sample < 4 || sample > 1023) return;  /* retry on the next service tick */
+    if (radio.transmitting) bat_tx_ms = now;
+    if ((int)(now - bat_next_ms) < 0) return;
     bat_next_ms = now + 500;
-    bat_raw = (u16)(sample >> 2);
-    delta = (int)bat_raw * 16 - (int)bat_avg16;
-    /* Round the step toward the sample so even a one-count change converges. */
-    if (!bat_avg16) bat_avg16 = (u16)(bat_raw * 16);
+    local_irq_disable();
+    sample16 = bat_latest16;
+    bat_latest16 = 0;
+    local_irq_enable();
+    if (radio.transmitting || now - bat_tx_ms < 1500) return;
+    if (!sample16) {
+        bat_pending = 0xff;
+        if (++bat_misses >= 4) {
+            bat_misses = 4;
+            bat_level = 0xff;
+            bat_avg16 = bat_raw = 0;
+        }
+        return;
+    }
+    bat_misses = 0;
+    bat_raw = sample16 / 16u;
+    delta = (int)sample16 - (int)bat_avg16;
+    if (!bat_avg16) bat_avg16 = sample16;
     else bat_avg16 += (delta + (delta < 0 ? -7 : 7)) / 8;
     lv = battery_bars(bat_avg16 / 16u);
     if (bat_level == 0xff) bat_level = lv;
@@ -1129,6 +1175,7 @@ static void draw_screen(void)
     else if (scr == SCR_MENU) draw_settings();
     else if (scr == SCR_LAUNCH) draw_launch();
     else if (scr == SCR_MODE) draw_mode();
+    else if (scr == SCR_ZONE_INFO) draw_zone_info();
     else if (scr == SCR_PROG) draw_prog();
     else draw_standby();
 }
@@ -1140,7 +1187,7 @@ static void screen_sig(unsigned r, char *s, unsigned n)
     bool ov = notice_on();
     unsigned n2;
     switch (r) {
-    case 0: snprintf(s, n, "%u%u%u%u%u%u%u%lu", scr, radio.transmitting, radio.squelch, radio.monitor, mr_mode * 2 + !tot_level, chan_mode,
+    case 0: snprintf(s, n, "%u%u%u%u%u%u%u%lu", scr, radio.transmitting, radio.squelch, radio.monitor, mr_mode * 2 + !tot_level, side_zone[vfo_sel],
                      scanning * 4 + scan_phase * 2 + scan_up,
                      radio.transmitting ? (unsigned long)tx_elapsed_s() : (unsigned long)(bat_level * 2u + (bat_level == 6 && bat_blink)) + 1000ul); break;
     case 1: case 2: {
@@ -1234,11 +1281,17 @@ static void side_switch(void)
 }
 static void mode_select(unsigned m)
 {
-    chan_mode = m;
+    u8 previous = side_zone[vfo_sel];
+    side_zone[vfo_sel] = (u8)m;
     if (!m) { set_notice("ALL CHANNELS"); return; }
-    mr_index = 0;
-    if (channel_step(1, true)) { mr_mode = true; side_mr[vfo_sel] = true; }
-    else set_notice("NO CHANNELS IN BAND");
+    if (channel_step(1, true)) {
+        mr_mode = true;
+        side_mr[vfo_sel] = true;
+        side_ch[vfo_sel] = (u16)mr_index;
+    } else {
+        side_zone[vfo_sel] = previous;
+        set_notice("NO CHANNELS IN BAND");
+    }
 }
 /* ---- scan (N23, reworked N25): hold # in standby; the 5RM's app/scan.rs in its carrier mode ----
  * Channels: the stored channels in the current MODE that have scan-add (byte 15 bit 2); if none has it, all of them.
@@ -1360,7 +1413,7 @@ static void keyfn_run(u8 f)
         set_notice(cur_narrow() ? "NARROW" : "WIDE");
         break;
     case KF_MONITOR: mini_rf_monitor(&radio, !radio.monitor); set_notice(radio.monitor ? "MONITOR ON" : "MONITOR OFF"); break;
-    case KF_MODE: scr = SCR_MODE; mode_sel = chan_mode <= band_count ? chan_mode : 0; screen_full(); return;
+    case KF_MODE: scr = SCR_MODE; mode_sel = side_zone[vfo_sel] <= band_count ? side_zone[vfo_sel] : 0; screen_full(); return;
     case KF_TEXT: app_open_entry(LA_TEXT); return;
     case KF_SCAN: if (scanning) scan_stop("SCAN OFF"); else if (!entry_len) scan_start(); break;
     case KF_POWER: {
@@ -1385,10 +1438,13 @@ static void list_key(u8 key)
             if (launch_sel == LA_SETTINGS) settings_open();
             else { app_open_entry(launch_sel); return; }
         } else if (key == K_EXIT) { scr = SCR_STANDBY; screen_full(); return; }
+    } else if (scr == SCR_ZONE_INFO) {
+        if (key == K_EXIT || key == K_VFO_MR) scr = SCR_MODE;
     } else if (scr == SCR_MODE) {
         unsigned total = band_count + 1u;
         if (key == K_UP) mode_sel = (mode_sel + total - 1) % total;
         else if (key == K_DOWN) mode_sel = (mode_sel + 1) % total;
+        else if (key == K_VFO_MR) zone_info_open();
         else if (key == K_MENU) { scr = SCR_STANDBY; mode_select(mode_sel); screen_full(); return; }
         else if (key == K_EXIT || key == K_MINUS) { scr = SCR_STANDBY; screen_full(); return; }
     }
@@ -1399,7 +1455,7 @@ static void key_action(u8 key)
 {
     int d = key_digit(key);
     if (scr == SCR_APP) { app_key(key, 2); return; }
-    if (scr == SCR_MENU || scr == SCR_LAUNCH || scr == SCR_MODE) { list_key(key); return; }
+    if (scr == SCR_MENU || scr == SCR_LAUNCH || scr == SCR_MODE || scr == SCR_ZONE_INFO) { list_key(key); return; }
     if (scanning) {                                  /* N23: UP/DOWN steer the scan, anything else ends it */
         if (key == K_UP || key == K_DOWN) { scan_up = key == K_UP; scan_hop(); }
         else scan_stop("SCAN OFF");
@@ -1430,7 +1486,7 @@ static void key_action(u8 key)
         else enter_mr();
         side_mr[vfo_sel] = mr_mode;
     } else if (mr_mode) {
-        if (key == K_UP || key == K_DOWN) { channel_step(key == K_UP ? 1 : -1, false); side_ch[vfo_sel] = mr_index; }
+        if (key == K_UP || key == K_DOWN) { channel_step(key == (down_is_next ? K_DOWN : K_UP) ? 1 : -1, false); side_ch[vfo_sel] = mr_index; }
         else if (key == K_HASH) set_notice("SET BY CHANNEL");
     } else {
         if (key == K_HASH) {
@@ -1528,8 +1584,8 @@ static void load_calibration(void)
     if (nor_read(0x9010, &level, 1) && level > 9) level = 3;
     mini_rf_set_squelch(&radio, level);
 }
-/* Record: magic[4], vfo_hz A/B (u32 LE), tone kind A/B, tone value A/B (u16), squelch, vfo_sel, mr_mode, 0,
- * mr_index (u16), power (N13), TOT+1, step+1, 3 reserved zero bytes, CRC16-CCITT of bytes 0..29. */
+/* Record: magic[4], vfo_hz A/B (u32 LE), tone kind A/B, tone value A/B (u16), squelch, vfo_sel, mr_mode, other zone + 1 (0 = legacy shared zone),
+ * mr_index (u16), power (N13), TOT+1, step+1, active zone, other MR/channel (u16), CRC16-CCITT of bytes 0..29. */
 static u8 set_saved[SET_SLOT];
 static bool set_have;
 static void put32(u8 *p, u32 v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
@@ -1546,7 +1602,8 @@ static void settings_build(u8 *r)
     }
     r[18] = radio.squelch; r[19] = vfo_sel; r[20] = mr_mode; r[22] = mr_index; r[23] = mr_index >> 8;
     r[24] = tx_high | ((beep_mode == 0 ? 1 : beep_mode == 1 ? 0 : beep_mode) << 1);   /* bits 1-3: 0 style 1, 1 off, 2-4 style */ r[25] = tot_level + 1; r[26] = step_idx + 1;     /* N13; 0 in older records = default */
-    r[27] = chan_mode;                                                 /* N14: MODE, other side (mr << 15 | channel) */
+    r[21] = side_zone[vfo_sel ^ 1] + 1;
+    r[27] = side_zone[vfo_sel];                                                 /* N14: MODE, other side (mr << 15 | channel) */
     {
         unsigned o = vfo_sel ^ 1; u16 v = (u16)((side_mr[o] ? 0x8000 : 0) | side_ch[o]);
         r[28] = v; r[29] = v >> 8;
@@ -1574,7 +1631,9 @@ static void settings_apply(const u8 *r)
     vfo_sel = r[19] & 1;
     mr_index = (r[22] | (r[23] << 8)) % CHANNELS;
     mr_mode = r[20] == 1;
-    if (r[27] <= MAX_BANDS) chan_mode = r[27];
+    side_zone[vfo_sel] = r[27] <= MAX_BANDS ? r[27] : 0;
+    side_zone[vfo_sel ^ 1] = !r[21] ? side_zone[vfo_sel] :
+                             r[21] <= MAX_BANDS + 1 ? (u8)(r[21] - 1) : 0;
     {
         unsigned o = vfo_sel ^ 1; u16 v = r[28] | (r[29] << 8);
         side_mr[o] = (v & 0x8000) != 0; side_ch[o] = (v & 0x7fff) % CHANNELS;
@@ -1584,12 +1643,14 @@ static void settings_apply(const u8 *r)
 static void settings_defaults(void)
 {
     unsigned i;
-    vfo_hz[0] = 146520000; vfo_hz[1] = 446000000; vfo_sel = 0; mr_mode = false; chan_mode = 0;
+    vfo_hz[0] = 146520000; vfo_hz[1] = 446000000; vfo_sel = 0; mr_mode = false; mr_index = 0;
     for (i = 0; i < 2; ++i) {
+        side_zone[i] = 0; side_ch[i] = 0;
         vfo_tone[i] = 0; vfo_txtone[i] = 0; vfo_shift[i] = 0; vfo_narrow[i] = false; vfo_busy[i] = false; side_mr[i] = false;
     }
     vfo_offset_khz[0] = 600; vfo_offset_khz[1] = 5000;
     tx_high = false; beep_mode = 1; radio.beep_style = 1; tot_level = 8; step_idx = 1;
+    down_is_next = false;
     mic_gain = 0; tx_inhibit = false; ste_on = false; scan_mode = 1; ch_disp = 2; roger_mode = 0; rptrl = 0;
     light_mode = 2; autolock = 0; kf_side_sh = KF_POWER; kf_side_lg = KF_LIGHT; kf_ptta = KF_TEXT; kf_band_sh = KF_MODE;
     kf_band_lg = KF_NONE; flock = 0; boot_logo = true; boot_snd = true;
@@ -1920,7 +1981,7 @@ static bool api_nor_write(u32 addr, const void *buf, u32 len)
     }
     return true;
 }
-static bool api_nor_erase_sector(u32 addr) { return nor_erase_app(addr); }
+static bool api_nor_erase_sector(u32 addr) { return !zone_region(addr, 4096) && nor_erase_app(addr); }
 /* N22: the channel the apps hand back (5RM save_master_vfo / save_master_subaudio). The standby radio only receives
  * 108-174 / 400-520 MHz, so anything else is refused with a notice rather than left untunable. */
 static const char *app_exit_notice;
@@ -1952,6 +2013,7 @@ static bool api_chan_read(u16 num, u8 *out, u16 len)
 }
 /* Read-modify-write of the slot's 4 KB sector; a blank slot is programmed in place (no erase). Verified. */
 static u8 chan_sector[4096];
+#include "mini_zone_info.h"
 static bool api_chan_write(u16 num, const u8 *buf, u16 len)
 {
     u32 addr = (u32)num * 32u, sec = addr & ~0xfffu, i;
@@ -2168,7 +2230,8 @@ static void bands_load(void)
         band_short[i][k] = 0;
         ++band_count;
     }
-    if (chan_mode > band_count) chan_mode = 0;
+    for (i = 0; i < 2; ++i)
+        if (side_zone[i] > band_count) side_zone[i] = 0;
 }
 /* ==== UV Channels page link (N15) ====
  * 0x72 program {addr u32, len u16, data<=256}, 0x73 erase {addr u32}, 0x74 reload {}; replies {addr, [len,] status}.
@@ -2324,7 +2387,7 @@ static void cps_err(u16 addr, u8 code) { cps_reply(0xEE, addr, &code, 1); }
 static void cps_session(void)
 {
     u32 last;
-    u8 erased = 0, buf[64];
+    u8 erased = 0, zone_chunks = 0, buf[64];
     bool wrote = false, done = false;
     if (radio.transmitting) { cps_state = 0; return; }
     if (scr == SCR_APP) app_close();
@@ -2345,6 +2408,14 @@ static void cps_session(void)
         }
         ++cps_frames;
         switch (cf_cmd) {
+        case 0x49:                                       /* N44 group notes + channel key */
+            if (cf_len || cf_addr % ZONE_CHUNK || !zone_read(cf_addr, cf_data, ZONE_CHUNK)) cps_err(cf_addr, 0x02);
+            else cps_reply(cf_cmd, cf_addr, cf_data, ZONE_CHUNK);
+            break;
+        case 0x5a:
+            if (!zone_write_chunk(cf_addr, cf_data, cf_len, &zone_chunks)) cps_err(cf_addr, 0x02);
+            else cps_reply(cf_cmd, cf_addr, 0, 0);
+            break;
         case 0x52:                                       /* read a channel slot */
             if (cf_addr % 32 || cf_addr / 32 >= CPS_SLOTS || !nor_read(cf_addr, buf, 32)) cps_err(cf_addr, 0x02);
             else cps_reply(0x52, cf_addr, buf, 32);
@@ -2435,6 +2506,7 @@ void mini_app_main(void)
     native_chip = radio.chip_id;
     load_calibration();
     battery_init();
+    zone_storage_load();
     set_have = settings_scan(set_saved);
     if (set_have) settings_apply(set_saved);
     ext_have = ext_scan(ext_saved);          /* N26 */
@@ -2468,6 +2540,8 @@ void mini_app_main(void)
         if (cps_reload && scr != SCR_APP && !radio.transmitting) {   /* the page wrote channels / bands */
             cps_reload = false;
             bands_load();
+            if (mode_sel > band_count) mode_sel = 0;
+            if (scr == SCR_ZONE_INFO) zone_info_open();
             if (side_mr[vfo_sel ^ 1] && !channel_load(side_ch[vfo_sel ^ 1], &ch_other)) side_mr[vfo_sel ^ 1] = false;
             if (mr_mode) { if (channel_load(mr_index, &ch)) tune_channel(); else if (!channel_step(1, true)) { mr_mode = false; tune_vfo(vfo_hz[vfo_sel]); } }
             side_mr[vfo_sel] = mr_mode; side_ch[vfo_sel] = mr_index;
