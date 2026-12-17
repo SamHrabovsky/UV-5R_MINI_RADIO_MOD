@@ -17,7 +17,7 @@ to the Mini, rewritten in C for the Mini's processor.
 | **Scan** | Hold `#`: scans the stored channels (or the VFO band). Stops on a signal and resumes after it ends |
 | **Apps** (`MENU`) | **TEXT** (short messages between radios, with delivery confirmation; talks to the UV-5RM custom firmware and adjusts for the small frequency difference between radios), **SEARCH** (finds a nearby transmitter's frequency and tone), **SCANQT** (reads the tone on your frequency), **FOX HUNT** (signal meter and rough distance) |
 | **Settings** (`MENU` → `SETTINGS`) | Current channel (incl. save the VFO as a named channel, delete a channel), all channels, audio (roger beep, squelch tail), display (screen time-out, key lock), programmable keys, TX band lock |
-| **Battery** | 5-bar gauge at the top right, using the radio's own factory calibration; warns at 1 bar and when it needs charging |
+| **Battery** | Five bars with an adjustable full mark and the radio's original low-battery warnings |
 | **Look** | Blue Angel theme, harp start-up chime, screen turns off after 10 s without a key (adjustable) |
 | **PC** | `UV_Channels.html` reads and writes channels and bands in Chrome or Edge |
 
@@ -62,7 +62,7 @@ Find the cable's COM port in Device Manager → Ports. The examples use `COM3`. 
 3. **Flash.** The last argument is the image's SHA-256 (also in `firmware\SHA256SUMS.txt`). The tool refuses to send
    a file that doesn't match it.
    ```
-   py tools\mini_fw_update.py COM3 flash firmware\mini-native-n44.ufw c73af76664ac9f27555a8d559823d477c2ad49e86e3f0b378776f774cc8ac46f
+   py tools\mini_fw_update.py COM3 flash firmware\mini-native-n45.ufw 80ef1c2fddf82f47c0902f0798149654a65726c496c9dba8c3d015107ed3050c
    ```
    You should see `image ok`, a `PONG`, then read counts scrolling for 3½–4 minutes, then
    `RESULT 0x00 in loader: OK`. **Don't touch the radio or the cable** until it says `Done`. The screen may go dark
@@ -80,24 +80,44 @@ No key combination is needed: the custom firmware listens for updates all the ti
    It should show `"build": ...`, `"rf_chip": "0x4829"` and `"tx_keyed": false`. Only flash when `tx_keyed` is false.
 2. Flash the new image the same way as step 3 above. Your settings, channels and TEXT messages are kept.
 
-The current build is **N44**. A and B each remember their own zone and channel, including after power-off. When upgrading from N42 or earlier, both sides start with the previously saved shared zone. The five-bar battery gauge samples the battery divider continuously. `SETTINGS` → `SYSTEM` → `BATTERY` shows the measured pack voltage, refreshed every half second in receive. A missing reading shows `--`. It receives 108.000–136.000 MHz in AM from the keypad and stored channels, including during scanning. `SETTINGS` → `SYSTEM` → `VERSION` shows the build on the radio.
+To keep the startup photo and sounds from the personalized N44 image in this folder, use the following command for step 2. Replace `COM3` with the port used by your cable. Install only one N45 image.
+
+```
+py tools\mini_fw_update.py COM3 flash firmware\my-startup-n45.ufw 91759e6b79a5080894c24ac432c70a268d4fd96b98da0a4afa2ffa8f97fa9f99
+```
+
+The current build is **N45**. Check it under **Settings → System → Version**. A and B each remember their own group and channel after power-off. When upgrading from N42 or earlier, both sides start with the previously saved shared group. The radio receives 108.000–136.000 MHz in AM from the keypad and stored channels, including during scanning.
+
+### Browsing all channels
+
+From a named group on the main screen, tap **V/M**. The status bar shows **ALL** and the radio tunes **M001** or the first programmed slot. The arrows follow memory numbers across every group, including ungrouped channels. They skip empty slots and wrap at both ends. Tap **V/M** again to return to the group and channel you left. If that channel was deleted, the radio tries the first remaining channel in the group.
+
+Use **A/B** at any time. Each side remembers its own place in ALL and its return channel, including after a restart. Choosing a different group with **[-]** replaces that side's previous group. If no group is selected, **V/M** starts at the first stored channel.
+
+Hold **V/M** for 0.8 seconds on the main screen to tune frequencies manually. Tap **V/M** in frequency mode to return to stored channels.
+
+### Adjusting the five-bar mark
+
+**Settings → System → Battery** shows the measured voltage, refreshed every half second during receive. A missing reading shows `--`. **Full At** controls when the meter reaches five bars. With the calibration in this radio's backup, the default is **7.75 V** and the range is **7.30–8.40 V**.
+
+If the meter needs adjustment, fully charge the battery, unplug the charger and let the voltage settle while receiving. Highlight **Full At**, press **MENU**, and use the arrows to select the closest 0.05 V step at or below the steady reading. Press **MENU** to save or **EXIT** to cancel. For example, a steady 7.57 V reading corresponds to 7.55 V. Allow a few seconds for the bars to settle. This changes the upper part of the gauge only. The measured voltage, charging behavior and factory low-battery warnings stay the same.
 
 ## Programming channels
 
 Open `UV_Channels.html` in Chrome or Edge, connect the cable, and use **Read from radio** / **Write to radio**. It
 can also load the built-in Clark County (Nevada) list as a starting point; change it to suit your area.
 
-### Channel arrows and group information (N44)
+### Channel arrows and group information
 
 On the radio, open **Settings → Keys → CH NEXT** and choose **UP** or **DOWN**. In stored-channel mode the chosen key moves to the next populated channel in the active group and wraps from last to first. The other key moves backward and wraps from first to last. Up is the default. This setting applies to manual channel changes on both A and B.
 
 In the group picker, highlight a group and press **V/M** to read its information. Press **V/M** or **EXIT** to return to that row. Press **MENU** in the picker to tune the group.
 
-In `UV_Channels.html`, use **Read my radio**, then **Edit** on a band to write its info screen. Each screen fits five lines of 20 printable characters. **Channel controls** sets the next-channel key and the information for **ALL**. Use **Write to radio** to apply the changes or **Save to file** to keep them in a CSV. The backup downloaded before a write also includes these settings on N44.
+In `UV_Channels.html`, use **Read my radio**, then **Edit** on a band to write its info screen. Each screen fits five lines of 20 printable characters. **Channel controls** sets the next-channel key and the information for **ALL**. Use **Write to radio** to apply the changes or **Save to file** to keep them in a CSV. The backup downloaded before a write also includes these settings on N44 and later.
 
 ## Startup photo and sounds
 
-Open **Startup photo and sounds** in `UV_Channels.html`, then open `firmware/mini-native-n44.ufw` or a previously personalized image. Editing an N40 image keeps it on N40. Pick a slot, choose your file, and check the preview. Repeat for any other slots. **Restore selected default** restores the built-in asset for that slot.
+Open **Startup photo and sounds** in `UV_Channels.html`, then open `firmware/mini-native-n45.ufw` or a previously personalized image. Editing an N40 image keeps it on N40. Pick a slot, choose your file, and check the preview. Repeat for any other slots. **Restore selected default** restores the built-in asset for that slot.
 
 - **Startup photo** fits the whole picture onto the 128 × 128 display and fills any empty space with black.
 - **Local sounds** accept browser-readable audio, including WAV. The startup sound can last up to 4 seconds, each of the four keypad styles up to 0.4 seconds, and each TEXT notification up to 1 second. The editor converts the recording to 16 kHz mono.
@@ -111,7 +131,7 @@ Click **Save firmware**. In the same flash command shown above, use the download
 |---|---|
 | `0`–`9` | Type a frequency (VFO: 6 digits, MHz) or a channel number (3 digits) |
 | `UP` / `DOWN` | Step the frequency, or the next/previous channel |
-| `V/M` | Switch between VFO and channels |
+| `V/M` | Tap to switch between the group and ALL. Hold for manual frequency mode (VFO). |
 | `A/B` | Switch sides and recall that side’s zone and channel |
 | `[-]` | Pick a band (MODE); programmable |
 | `MENU` | Apps and settings |
@@ -131,7 +151,7 @@ back.
 | AUDIO | BEEP, ROGER (roger / coin / Morse K / chirp), STE (squelch tail), RPT TAIL |
 | DISPLAY | LIGHT (screen time-out), AUTO LOCK |
 | KEYS | Side key click and hold, PTT-A, `[-]` click and hold, CH NEXT (UP/DOWN) |
-| SYSTEM | TX LOCK (band presets), BOOT SCR, BOOT SND, BATTERY, FREQ ERR, RF CHIP, VERSION, RESET |
+| SYSTEM | TX LOCK (band presets), BOOT SCR, BOOT SND, BATTERY, FULL AT, FREQ ERR, RF CHIP, VERSION, RESET |
 
 ## Troubleshooting
 
@@ -148,7 +168,7 @@ back.
 
 The image is built from `fw/native` with JieLi's AC695N soundbox SDK 3.1.0 and their pi32v2 toolchain 2.4.6 (both
 published by JieLi). `tools/cfg_minitest.py` and `tools/cfg_native.py` patch the SDK, `tools/build_sdk_ref.sh` builds
-the ELF, and `tools/make_app_ufw.py` packages it. Packaging accepts the included original N39 image as a known base, or the original V0.04-derived reference base.
+the ELF, and `tools/make_app_ufw.py` packages it. Packaging accepts the original N39 image as a known base, or the original V0.04-derived reference base.
 
 ## Credits and licence
 

@@ -1,4 +1,5 @@
-/* N44: configurable channel arrows and per-group information screens.
+/* N45: V/M browses all stored memories per side. Adjustable five-bar mark.
+ * N44: configurable channel arrows and per-group information screens.
  * N43: independent A/B zones and continuous battery measurements.
  * N42: five battery bars across the calibrated discharge range.
  * N41: fresh battery samples and per-side AM/FM indication.
@@ -96,6 +97,16 @@ static u32 text_diag2(void);
 static u32 text_window(unsigned i);
 static u8 bat_level, bat_th[6];           /* N36 battery (defined with the battery code) */
 static u16 bat_raw, bat_avg16;
+/* The voltage readout and bar thresholds use the same rounded centivolts.
+ * FULL AT is in 50 mV steps above the three-bar reference, rounded down
+ * to the same grid. With this Mini's calibration the range is 7.30-8.40 V. */
+enum { BAT_FULL_MIN = 3, BAT_FULL_DEFAULT = 12, BAT_FULL_MAX = 25 };
+static u8 bat_full_step = BAT_FULL_DEFAULT;
+static unsigned battery_cv(unsigned v16) { return (v16 * 435u + 800u) / 1600u; }
+static unsigned battery_full_cv(void)
+{
+    return 5u * (battery_cv(bat_th[3] * 16u) / 5u + bat_full_step);
+}
 
 /* Read-only telemetry, sent only on a diagnostic request at idle UART speed. */
 void mini_diag_reply(void)
@@ -103,7 +114,7 @@ void mini_diag_reply(void)
     extern bool uart_update_cmd(u8, u8 *, u32);
     u32 d[45];
     unsigned i;
-    d[0] = 0x334e494d; d[1] = 44; d[2] = native_ticks; d[3] = native_chip;
+    d[0] = 0x334e494d; d[1] = 45; d[2] = native_ticks; d[3] = native_chip;
     d[4] = spi_errors;
     d[5] = p33_rx_1byte(R3_PR_OUT) | (p33_rx_1byte(R3_PR_DIR) << 8)
            | (p33_rx_1byte(R3_PR_DIE) << 16);
@@ -548,6 +559,10 @@ static struct channel ch_other;        /* the inactive side's channel, for displ
 static bool side_mr[2];                /* per side: channel mode */
 static u16 side_ch[2];
 static u8 side_zone[2];                   /* MODE: 0 = ALL, 1..16 = band (custom firmware app/modes.rs) */
+/* While browsing ALL, keep the named group and its 1-based return channel.
+ * Zero means there is no temporary override on that side. */
+static u16 group_return[2];
+static unsigned active_zone(void) { return group_return[vfo_sel] ? 0 : side_zone[vfo_sel]; }
 static bool lbcd_hz(const u8 *b, u32 *hz)
 {
     u32 v = 0; int i;
@@ -599,15 +614,15 @@ static void tune_channel(void)
 }
 static bool in_mode(const struct channel *c)
 {
-    unsigned zone = side_zone[vfo_sel];
+    unsigned zone = active_zone();
     return !zone || (c->bands & (1u << (zone - 1)));
 }
 static bool channel_step(int dir, bool from_start)
 {
     unsigned k, idx;
     struct channel c;
-    for (k = from_start ? 0 : 1; k <= CHANNELS; ++k) {
-        idx = from_start ? (k % CHANNELS) : (mr_index + CHANNELS + dir * (int)k) % CHANNELS;
+    for (k = 0; k < CHANNELS; ++k) {
+        idx = from_start ? k : (mr_index + CHANNELS + dir * (int)(k + 1)) % CHANNELS;
         if (channel_load(idx, &c) && in_mode(&c)) {
             ch = c;
             mr_index = idx;
@@ -913,7 +928,7 @@ static u8 band_count;
 static char band_name[MAX_BANDS][17], band_short[MAX_BANDS][6];
 static unsigned mode_sel;
 static void mode_label(unsigned i, char *b, unsigned n) { snprintf(b, n, "%s", i == 0 ? "ALL" : band_name[i - 1]); }
-static void mode_value(unsigned i, char *b, unsigned n) { snprintf(b, n, "%s", i == side_zone[vfo_sel] ? "*" : ""); }
+static void mode_value(unsigned i, char *b, unsigned n) { snprintf(b, n, "%s", i == active_zone() ? "*" : ""); }
 static void zone_info_open(void);
 static void draw_zone_info(void);
 static void draw_mode(void) { draw_list("MODE   V/M INFO", band_count + 1u, mode_sel, false, mode_label, mode_value); }
@@ -929,9 +944,10 @@ static void draw_prog(void)
 }
 static const char *mode_short(void)
 {
-    u8 zone = side_zone[vfo_sel];
+    unsigned zone = active_zone();
+    if (!mr_mode) return "VFO";
     if (zone && zone <= band_count) return band_short[zone - 1][0] ? band_short[zone - 1] : "BAND";
-    return mr_mode ? "MR" : "VFO";
+    return "ALL";
 }
 
 /* ---- standby (standby.rs layout, 128 px wide) ---- */
@@ -1007,7 +1023,7 @@ static void draw_band(unsigned i, int top)
 /* ---- battery (N36): as stock V0.04 ----
  * PB3 = the battery divider, ADC channel AD_CH_PB3 (stock fn_01e4695a sets PB3 analog; fn_01e46a00 reads it >> 2).
  * Stock fn_01e46dfa compares that 8-bit value with six thresholds from the calibration at NOR 0xF200 (fn at 0x01E4750E;
- * defaults if 0 or 0xFF). The fifth threshold (183 on this radio) represents full on battery power.
+ * defaults if 0 or 0xFF). N45 retains the factory low marks and makes the full mark adjustable.
  * Sampled every 0.5 s except while transmitting and 1.5 s after (the voltage sags under
  * load), smoothed, and a new bar count has to hold for 4 samples. */
 static u8 bat_th[6] = {140, 145, 155, 165, 183, 205};
@@ -1052,13 +1068,14 @@ static void battery_init(void)
         if (ok) memcpy(bat_th, t, 6);
     }
 }
-static u8 battery_bars(unsigned v)
+static u8 battery_bars(unsigned v16)
 {
     int k;
-    /* The last factory threshold is above the normal pack voltage. Split the
-     * upper discharge interval between three and four bars, then show full. */
-    if (v >= bat_th[4]) return 5;
-    if (v >= (bat_th[3] + bat_th[4] + 1u) / 2u) return 4;
+    unsigned v = v16 / 16u, cv = battery_cv(v16);
+    unsigned full = battery_full_cv(), three = battery_cv(bat_th[3] * 16u);
+    /* Leave a 30 mV margin on the way down to prevent flicker near full. */
+    if (cv >= full || (bat_level == 5 && cv + 3u >= full)) return 5;
+    if (cv >= (three + full + 1u) / 2u) return 4;
     for (k = 3; k >= 1; --k) if (v > bat_th[k]) return (u8)k;
     return v >= bat_th[0] ? 0 : 6;          /* 6 = below the lowest threshold: critical */
 }
@@ -1090,7 +1107,7 @@ static void battery_service(void)
     delta = (int)sample16 - (int)bat_avg16;
     if (!bat_avg16) bat_avg16 = sample16;
     else bat_avg16 += (delta + (delta < 0 ? -7 : 7)) / 8;
-    lv = battery_bars(bat_avg16 / 16u);
+    lv = battery_bars(bat_avg16);
     if (bat_level == 0xff) bat_level = lv;
     else if (lv != bat_level) {
         if (lv == bat_pending) { if (++bat_pending_n >= 4) { bat_level = lv; bat_pending = 0xff; } }
@@ -1187,7 +1204,7 @@ static void screen_sig(unsigned r, char *s, unsigned n)
     bool ov = notice_on();
     unsigned n2;
     switch (r) {
-    case 0: snprintf(s, n, "%u%u%u%u%u%u%u%lu", scr, radio.transmitting, radio.squelch, radio.monitor, mr_mode * 2 + !tot_level, side_zone[vfo_sel],
+    case 0: snprintf(s, n, "%u%u%u%u%u%u%u%lu", scr, radio.transmitting, radio.squelch, radio.monitor, mr_mode * 2 + !tot_level, active_zone(),
                      scanning * 4 + scan_phase * 2 + scan_up,
                      radio.transmitting ? (unsigned long)tx_elapsed_s() : (unsigned long)(bat_level * 2u + (bat_level == 6 && bat_blink)) + 1000ul); break;
     case 1: case 2: {
@@ -1230,17 +1247,25 @@ static bool tune_vfo(u32 hz)
     vfo_hz[vfo_sel] = hz;
     return true;
 }
+/* A memory may have moved or been deleted since it was bookmarked. */
+static bool recall_channel(unsigned idx)
+{
+    struct channel c;
+    if (channel_load(idx, &c) && in_mode(&c)) {
+        ch = c;
+        mr_index = idx;
+        tune_channel();
+        return true;
+    }
+    return channel_step(1, true);
+}
 static void enter_mr(void)
 {
-    /* The last channel used, else the first stored one. */
-    if (channel_load(mr_index, &ch)) {
-        mr_mode = true;
-        tune_channel();
-    } else if (channel_step(1, true)) {
-        mr_mode = true;
-    } else {
-        set_notice("NO CHANNELS");
+    if (recall_channel(mr_index)) {
+        mr_mode = side_mr[vfo_sel] = true;
+        side_ch[vfo_sel] = (u16)mr_index;
     }
+    else set_notice("NO CHANNELS");
 }
 static void entry_digit(int d)
 {
@@ -1250,8 +1275,12 @@ static void entry_digit(int d)
     if (entry_len < want) return;
     if (mr_mode) {
         unsigned n = (entry[0] - '0') * 100 + (entry[1] - '0') * 10 + (entry[2] - '0');
-        if (n >= 1 && n <= CHANNELS && channel_load(n - 1, &ch)) {
+        struct channel c;
+        if (n >= 1 && n <= CHANNELS && channel_load(n - 1, &c)) {
+            if (!in_mode(&c)) group_return[vfo_sel] = (u16)(mr_index + 1);
+            ch = c;
             mr_index = n - 1;
+            side_ch[vfo_sel] = (u16)mr_index;
             tune_channel();
         } else set_notice("EMPTY CHANNEL");
     } else {
@@ -1281,17 +1310,26 @@ static void side_switch(void)
 }
 static void mode_select(unsigned m)
 {
-    u8 previous = side_zone[vfo_sel];
-    side_zone[vfo_sel] = (u8)m;
-    if (!m) { set_notice("ALL CHANNELS"); return; }
-    if (channel_step(1, true)) {
-        mr_mode = true;
-        side_mr[vfo_sel] = true;
-        side_ch[vfo_sel] = (u16)mr_index;
+    unsigned s = vfo_sel;
+    u8 previous = side_zone[s];
+    u16 saved = group_return[s];
+    bool found;
+    if (!m) {
+        if (previous && !saved) group_return[s] = (u16)(mr_index + 1);
+        found = channel_step(1, true);
     } else {
-        side_zone[vfo_sel] = previous;
-        set_notice("NO CHANNELS IN BAND");
+        side_zone[s] = (u8)m;
+        group_return[s] = 0;
+        found = saved && m == previous ? recall_channel(saved - 1u) : channel_step(1, true);
     }
+    if (!found) {
+        side_zone[s] = previous;
+        group_return[s] = saved;
+        set_notice(m ? "NO CHANNELS IN BAND" : "NO CHANNELS");
+        return;
+    }
+    mr_mode = side_mr[s] = true;
+    side_ch[s] = (u16)mr_index;
 }
 /* ---- scan (N23, reworked N25): hold # in standby; the 5RM's app/scan.rs in its carrier mode ----
  * Channels: the stored channels in the current MODE that have scan-add (byte 15 bit 2); if none has it, all of them.
@@ -1400,6 +1438,7 @@ static void scan_service(void)
 static bool has_long(u8 key)
 {
     return key == K_STAR || key == K_HASH || key == K_EXIT || key == K_SIDE_EQ || (key == K_MENU && scr == SCR_APP)
+        || (key == K_VFO_MR && scr == SCR_STANDBY)
         || (key == K_MINUS && scr == SCR_STANDBY && kf_band_lg != KF_NONE);
 }
 /* N26: programmable key functions (5RM keyfn.rs subset): side key click / hold, PTT-A, [-] click / hold. */
@@ -1413,7 +1452,7 @@ static void keyfn_run(u8 f)
         set_notice(cur_narrow() ? "NARROW" : "WIDE");
         break;
     case KF_MONITOR: mini_rf_monitor(&radio, !radio.monitor); set_notice(radio.monitor ? "MONITOR ON" : "MONITOR OFF"); break;
-    case KF_MODE: scr = SCR_MODE; mode_sel = side_zone[vfo_sel] <= band_count ? side_zone[vfo_sel] : 0; screen_full(); return;
+    case KF_MODE: scr = SCR_MODE; mode_sel = active_zone(); screen_full(); return;
     case KF_TEXT: app_open_entry(LA_TEXT); return;
     case KF_SCAN: if (scanning) scan_stop("SCAN OFF"); else if (!entry_len) scan_start(); break;
     case KF_POWER: {
@@ -1482,9 +1521,8 @@ static void key_action(u8 key)
     } else if (key == K_AB) {
         side_switch();
     } else if (key == K_VFO_MR) {
-        if (mr_mode) { mr_mode = false; tune_vfo(vfo_hz[vfo_sel]); }
-        else enter_mr();
-        side_mr[vfo_sel] = mr_mode;
+        if (!mr_mode) enter_mr();
+        else mode_select(group_return[vfo_sel] ? side_zone[vfo_sel] : 0);
     } else if (mr_mode) {
         if (key == K_UP || key == K_DOWN) { channel_step(key == (down_is_next ? K_DOWN : K_UP) ? 1 : -1, false); side_ch[vfo_sel] = mr_index; }
         else if (key == K_HASH) set_notice("SET BY CHANNEL");
@@ -1529,6 +1567,15 @@ static void key_long(u8 key)
         return;
     }
     if (key == K_MINUS) { keyfn_run(kf_band_lg); return; }
+    if (key == K_VFO_MR) {
+        if (scanning) scan_stop("SCAN OFF");
+        else if (!entry_len) {
+            if (mr_mode) { mr_mode = side_mr[vfo_sel] = false; tune_vfo(vfo_hz[vfo_sel]); }
+            else enter_mr();
+        }
+        screen();
+        return;
+    }
     if (key == K_STAR) { if (scanning) scan_stop(0); mini_rf_monitor(&radio, !radio.monitor); set_notice(radio.monitor ? "MONITOR ON" : "MONITOR OFF"); screen(); }
     if (key == K_HASH) {                             /* N23: hold # = scan on / off */
         if (scanning) scan_stop("SCAN OFF"); else if (!entry_len) scan_start();
@@ -1585,11 +1632,27 @@ static void load_calibration(void)
     mini_rf_set_squelch(&radio, level);
 }
 /* Record: magic[4], vfo_hz A/B (u32 LE), tone kind A/B, tone value A/B (u16), squelch, vfo_sel, mr_mode, other zone + 1 (0 = legacy shared zone),
- * mr_index (u16), power (N13), TOT+1, step+1, active zone, other MR/channel (u16), CRC16-CCITT of bytes 0..29. */
+ * mr_index (u16), power (N13), TOT+1, step+1, active zone, other MR/channel (u16), CRC16-CCITT of bytes 0..29.
+ * N45: each group bookmark uses five spare bits in its channel word and five
+ * in a flag byte. Older records have all ten bits clear. */
 static u8 set_saved[SET_SLOT];
 static bool set_have;
 static void put32(u8 *p, u32 v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
 static u32 get32(const u8 *p) { return p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24); }
+static void put_memory(u8 *p, u8 *flag, unsigned index, u16 bookmark)
+{
+    u16 word = (u16)(index | ((bookmark & 31u) << 10));
+    p[0] = (u8)word;
+    p[1] = (u8)(word >> 8);
+    *flag |= (u8)((bookmark >> 5) << 1);
+}
+static unsigned get_memory(const u8 *p, u8 flag, unsigned side)
+{
+    u16 word = p[0] | (p[1] << 8);
+    unsigned bookmark = ((word >> 10) & 31u) | ((flag >> 1) << 5);
+    group_return[side] = side_zone[side] && bookmark <= CHANNELS ? (u16)bookmark : 0;
+    return (word & 1023u) % CHANNELS;
+}
 static void settings_build(u8 *r)
 {
     unsigned i; u16 c;
@@ -1600,13 +1663,15 @@ static void settings_build(u8 *r)
         struct mini_rf_tone t = tone_at(vfo_tone[i] % TONES);
         r[12 + i] = t.kind; r[14 + 2 * i] = t.value; r[15 + 2 * i] = t.value >> 8;
     }
-    r[18] = radio.squelch; r[19] = vfo_sel; r[20] = mr_mode; r[22] = mr_index; r[23] = mr_index >> 8;
+    r[18] = radio.squelch; r[19] = vfo_sel; r[20] = mr_mode;
+    put_memory(r + 22, r + 19, mr_index, group_return[vfo_sel]);
     r[24] = tx_high | ((beep_mode == 0 ? 1 : beep_mode == 1 ? 0 : beep_mode) << 1);   /* bits 1-3: 0 style 1, 1 off, 2-4 style */ r[25] = tot_level + 1; r[26] = step_idx + 1;     /* N13; 0 in older records = default */
     r[21] = side_zone[vfo_sel ^ 1] + 1;
     r[27] = side_zone[vfo_sel];                                                 /* N14: MODE, other side (mr << 15 | channel) */
     {
-        unsigned o = vfo_sel ^ 1; u16 v = (u16)((side_mr[o] ? 0x8000 : 0) | side_ch[o]);
-        r[28] = v; r[29] = v >> 8;
+        unsigned o = vfo_sel ^ 1;
+        put_memory(r + 28, r + 20, side_ch[o], group_return[o]);
+        if (side_mr[o]) r[29] |= 0x80;
     }
     c = crc16_ccitt(r, 30); r[30] = c; r[31] = c >> 8;
 }
@@ -1629,15 +1694,13 @@ static void settings_apply(const u8 *r)
     if (r[26] >= 1 && r[26] <= 8) step_idx = r[26] - 1;
     if (r[18] <= 9) mini_rf_set_squelch(&radio, r[18]);
     vfo_sel = r[19] & 1;
-    mr_index = (r[22] | (r[23] << 8)) % CHANNELS;
-    mr_mode = r[20] == 1;
+    mr_mode = (r[20] & 1) != 0;
     side_zone[vfo_sel] = r[27] <= MAX_BANDS ? r[27] : 0;
     side_zone[vfo_sel ^ 1] = !r[21] ? side_zone[vfo_sel] :
                              r[21] <= MAX_BANDS + 1 ? (u8)(r[21] - 1) : 0;
-    {
-        unsigned o = vfo_sel ^ 1; u16 v = r[28] | (r[29] << 8);
-        side_mr[o] = (v & 0x8000) != 0; side_ch[o] = (v & 0x7fff) % CHANNELS;
-    }
+    mr_index = get_memory(r + 22, r[19], vfo_sel);
+    side_ch[vfo_sel ^ 1] = (u16)get_memory(r + 28, r[20], vfo_sel ^ 1);
+    side_mr[vfo_sel ^ 1] = (r[29] & 0x80) != 0;
 }
 /* N26 RESET: every setting back to its default (stored channels untouched), saved at once. */
 static void settings_defaults(void)
@@ -1645,12 +1708,13 @@ static void settings_defaults(void)
     unsigned i;
     vfo_hz[0] = 146520000; vfo_hz[1] = 446000000; vfo_sel = 0; mr_mode = false; mr_index = 0;
     for (i = 0; i < 2; ++i) {
-        side_zone[i] = 0; side_ch[i] = 0;
+        side_zone[i] = 0; side_ch[i] = 0; group_return[i] = 0;
         vfo_tone[i] = 0; vfo_txtone[i] = 0; vfo_shift[i] = 0; vfo_narrow[i] = false; vfo_busy[i] = false; side_mr[i] = false;
     }
     vfo_offset_khz[0] = 600; vfo_offset_khz[1] = 5000;
     tx_high = false; beep_mode = 1; radio.beep_style = 1; tot_level = 8; step_idx = 1;
     down_is_next = false;
+    bat_full_step = BAT_FULL_DEFAULT;
     mic_gain = 0; tx_inhibit = false; ste_on = false; scan_mode = 1; ch_disp = 2; roger_mode = 0; rptrl = 0;
     light_mode = 2; autolock = 0; kf_side_sh = KF_POWER; kf_side_lg = KF_LIGHT; kf_ptta = KF_TEXT; kf_band_sh = KF_MODE;
     kf_band_lg = KF_NONE; flock = 0; boot_logo = true; boot_snd = true;
@@ -2231,7 +2295,7 @@ static void bands_load(void)
         ++band_count;
     }
     for (i = 0; i < 2; ++i)
-        if (side_zone[i] > band_count) side_zone[i] = 0;
+        if (side_zone[i] > band_count) { side_zone[i] = 0; group_return[i] = 0; }
 }
 /* ==== UV Channels page link (N15) ====
  * 0x72 program {addr u32, len u16, data<=256}, 0x73 erase {addr u32}, 0x74 reload {}; replies {addr, [len,] status}.

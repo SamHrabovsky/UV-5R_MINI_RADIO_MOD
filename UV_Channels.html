@@ -149,7 +149,8 @@ legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
         <li>A scan covers the band's channels that have <b>Scan</b> ticked. Tick a band's bar to tick all of its channels.</li>
         <li><b>New band</b> makes a band, up to 16. Use <b>Add channel</b> on a band's bar to add a channel to it, <b>Edit</b> to rename it or write its V/M info screen, and <b>Delete</b> to remove it.</li>
         <li>A channel can be in more than one band, so it shows under each one. Click a channel to change its bands. <b>✕</b> deletes the channel.</li>
-        <li>On N44, highlight a band and press <b>V/M</b> to read its information. <b>Channel controls</b> sets the next-channel key and the information for ALL.</li>
+        <li>On N44 or later, highlight a band and press <b>V/M</b> to read its information. <b>Channel controls</b> sets the next-channel key and the information for ALL.</li>
+        <li>On the N45 main screen, tap <b>V/M</b> to browse all programmed channels. Tap again to return to the previous channel in your group. A and B remember their places separately. Hold <b>V/M</b> for manual frequency entry.</li>
         <li>Nothing changes on the radio until you click <b>Write to radio</b>.</li>
       </ul>
     </details>
@@ -255,7 +256,7 @@ legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
 
 <dialog id="mediaDlg" aria-labelledby="mTitle">
   <h2 id="mTitle">Startup photo and sounds</h2>
-  <p>Open <b>mini-native-n44.ufw</b> or a personalized N44 image. You can also edit existing N40 through N43 images. Save your changes as a firmware file and install it with the usual updater.</p>
+  <p>Open <b>mini-native-n45.ufw</b> or a personalized N45 image. You can also edit existing N40 through N44 images. Save your changes as a firmware file and install it with the usual updater.</p>
   <p><label>Firmware file <input type="file" id="mBase" accept=".ufw"></label></p>
   <p><label>Photo or sound <select id="mSlot"></select></label></p>
   <p id="mHint" class="muted"></p>
@@ -1328,7 +1329,7 @@ async function startUpload() {
     const current = await readRadioTable();
     if (current.length === TABLE_BYTES) {
       if (controls.next === "down" || controls.all || bands.some(b => b.info))
-        throw new Error("Install N44 on the Mini before writing group information or changing the channel keys.");
+        throw new Error("Install N44 or later on the Mini before writing group information or changing the channel keys.");
       target = target.slice(0, TABLE_BYTES);
     }
     radioTable = current;
@@ -1563,7 +1564,8 @@ const mediaBuilds = new Map([
   ["a8c010dc282323214884686e62d4fda03d3f8db4c6d7cd0f9a0ffd587e78203b", "n41"],
   ["2c916b4480b2f9d41ae90a282a7c9f498bb3495cf76d23c5c6c34dc337384c6c", "n42"],
   ["fa7334148b09d43206b4cef48eaa515842204e5e2499ad52583e28d3ba4bfc99", "n43"],
-  ["c73af76664ac9f27555a8d559823d477c2ad49e86e3f0b378776f774cc8ac46f", "n44"]
+  ["c73af76664ac9f27555a8d559823d477c2ad49e86e3f0b378776f774cc8ac46f", "n44"],
+  ["80ef1c2fddf82f47c0902f0798149654a65726c496c9dba8c3d015107ed3050c", "n45"]
 ]);
 const mediaRate = 16000;
 const mediaView = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -1630,7 +1632,7 @@ function mediaPack(fw, defaults = false) {
   return out;
 }
 async function mediaOpen(original) {
-  const invalid = () => new Error("Choose an image from builds N40 through N44 supplied with this editor, or a personalized copy.");
+  const invalid = () => new Error("Choose an image from builds N40 through N45 supplied with this editor, or a personalized copy.");
   if (original.length !== 520704) throw invalid();
   const head = mediaXor(original.slice(0, 64), 0xffff);
   const count = mediaView(head).getUint16(8, true), tableEnd = 64 + 80 * count;
@@ -1786,7 +1788,7 @@ $("mBase").addEventListener("change", e => {
   const file = e.target.files[0]; e.target.value = "";
   if (!file) return;
   mediaAction(async () => {
-    if (file.size !== 520704) throw new Error("Choose a UV-5R Mini N40 through N44 firmware image.");
+    if (file.size !== 520704) throw new Error("Choose a UV-5R Mini N40 through N45 firmware image.");
     mediaFirmware = await mediaOpen(new Uint8Array(await file.arrayBuffer()));
     mediaClearResult();
     return "Opened " + file.name + ". Select the photo or sound to edit.";

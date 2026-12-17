@@ -2,7 +2,7 @@
  * CHANNEL, ALL CHANNELS, AUDIO, DISPLAY, KEYS, SYSTEM; MENU edits, UP/DOWN change (live), MENU keeps, EXIT puts the
  * old value back. CURRENT CHANNEL edits the VFO (saved with the settings) or, in channel mode, the stored channel
  * (written to its slot when MENU confirms, as save_channel_item). Not on the Mini yet, so not listed: ANI (DTMF ID),
- * VOX, scrambler, dual watch (TDR), battery save, 1750 Hz tone, RIT, battery calibration, observer position.
+ * VOX, scrambler, dual watch (TDR), battery save, 1750 Hz tone, RIT, observer position.
  * Included into mini_app.c after draw_list. */
 static bool tune_vfo(u32 hz);
 static bool api_chan_write(u16 num, const u8 *buf, u16 len);
@@ -60,7 +60,8 @@ static bool cur_busy(void) { return mr_mode ? ch.busy : vfo_busy[vfo_sel]; }
 
 /* ---- MS2 record: magic[4], offset A/B kHz (u16), TX tone A/B (u16 index), flags (narrow A/B, busy A/B, TX inhibit,
  * STE), shift (A bits 0-1, B 2-3), mic, then +1-encoded bytes (0 = default) for scan mode, display, roger, tail,
- * light, auto lock, the five key functions, TX lock, boot screen and sound, next-channel key; CRC16 of bytes 0-29. ---- */
+ * light, auto lock, the five key functions, TX lock, boot screen and sound, next-channel key; CRC16 of bytes 0-29.
+ * FULL AT uses r[13] bits 4-7 and r[12] bit 6. Zero keeps the N45 default. ---- */
 static const u8 ext_magic[4] = {'M', 'S', '2', 0};
 static u8 ext_saved[SET_SLOT];
 static bool ext_have;
@@ -75,6 +76,10 @@ static void ext_build(u8 *r)
     }
     r[12] = vfo_narrow[0] | (vfo_narrow[1] << 1) | (vfo_busy[0] << 2) | (vfo_busy[1] << 3) | (tx_inhibit << 4) | (ste_on << 5);
     r[13] = (u8)((vfo_shift[0] & 3) | ((vfo_shift[1] & 3) << 2));
+    if (bat_full_step != BAT_FULL_DEFAULT) {
+        r[13] |= (u8)(bat_full_step << 4);
+        r[12] |= (bat_full_step & 16u) << 2;
+    }
     r[14] = mic_gain;
     r[15] = scan_mode + 1; r[16] = ch_disp + 1; r[17] = roger_mode + 1; r[18] = rptrl + 1; r[19] = light_mode + 1;
     r[20] = autolock + 1; r[21] = kf_side_sh + 1; r[22] = kf_side_lg + 1; r[23] = kf_ptta + 1; r[24] = kf_band_sh + 1;
@@ -91,6 +96,8 @@ static void ext_apply(const u8 *r)
         vfo_shift[i] = (r[13] >> (2 * i)) & 3; if (vfo_shift[i] > 2) vfo_shift[i] = 0;
     }
     tx_inhibit = (r[12] >> 4) & 1; ste_on = (r[12] >> 5) & 1;
+    bat_full_step = (r[13] >> 4) | ((r[12] & 0x40u) >> 2);
+    if (bat_full_step < BAT_FULL_MIN || bat_full_step > BAT_FULL_MAX) bat_full_step = BAT_FULL_DEFAULT;
     mic_gain = r[14] <= 64 ? r[14] : 0;
 #define EXT_GET(var, at, n) if (r[at] >= 1 && r[at] <= (n)) var = (u8)(r[at] - 1)
     EXT_GET(scan_mode, 15, 3); EXT_GET(ch_disp, 16, 3); EXT_GET(roger_mode, 17, 5); EXT_GET(rptrl, 18, 11);
@@ -165,7 +172,7 @@ enum {
     IT_BEEP, IT_ROGER, IT_STE, IT_RPTRL,
     IT_LIGHT, IT_AUTOLK,
     IT_SIDE_SH, IT_SIDE_LG, IT_PTTA, IT_BAND_SH, IT_BAND_LG, IT_CH_NEXT,
-    IT_FLOCK, IT_BOOT, IT_BOOTSND, IT_BATT, IT_FERR, IT_CHIP, IT_VER, IT_RESET, IT_COUNT
+    IT_FLOCK, IT_BOOT, IT_BOOTSND, IT_BATT, IT_FULL_AT, IT_FERR, IT_CHIP, IT_VER, IT_RESET, IT_COUNT
 };
 static const char *const it_label[IT_COUNT] = {
     "W/N", "PWR", "RX TONE", "TX TONE", "SHIFT", "OFFSET", "BUSY LOCK", "SCAN ADD", "SAVE AS CH", "DELETE CH",
@@ -173,7 +180,7 @@ static const char *const it_label[IT_COUNT] = {
     "BEEP", "ROGER", "STE", "RPT TAIL",
     "LIGHT", "AUTO LOCK",
     "SIDE-SH", "SIDE-LG", "PTT-A", "[-]-SH", "[-]-LG", "CH NEXT",
-    "TX LOCK", "BOOT SCR", "BOOT SND", "BATTERY", "FREQ ERR", "RF CHIP", "VERSION", "RESET",
+    "TX LOCK", "BOOT SCR", "BOOT SND", "BATTERY", "FULL AT", "FREQ ERR", "RF CHIP", "VERSION", "RESET",
 };
 static const u8 sg_first[SG_COUNT + 1] = {IT_WN, IT_SQL, IT_BEEP, IT_LIGHT, IT_SIDE_SH, IT_FLOCK, IT_COUNT};
 static bool chan_item(unsigned it) { return it <= IT_SCANADD; }
@@ -227,6 +234,7 @@ static int it_get(unsigned it)
     case IT_FLOCK: return flock;
     case IT_BOOT: return boot_logo;
     case IT_BOOTSND: return boot_snd;
+    case IT_FULL_AT: return bat_full_step;
     default: return 0;
     }
 }
@@ -279,6 +287,7 @@ static void it_set(unsigned it, int v)
     case IT_FLOCK: flock = (u8)v; break;
     case IT_BOOT: boot_logo = v; break;
     case IT_BOOTSND: boot_snd = v; break;
+    case IT_FULL_AT: bat_full_step = (u8)v; break;
     }
 }
 /* lo, hi, wrap */
@@ -293,6 +302,7 @@ static void it_range(unsigned it, int *lo, int *hi, bool *wrap)
     case IT_MIC: *hi = 64; break;
     case IT_STEP: *hi = 7; break;
     case IT_TOT: *hi = 40; break;
+    case IT_FULL_AT: *lo = BAT_FULL_MIN; *hi = BAT_FULL_MAX; break;
     case IT_SCANMD: case IT_CHDISP: *hi = 2; break;
     case IT_BEEP: case IT_ROGER: *hi = 4; break;
     case IT_RPTRL: *hi = 10; break;
@@ -353,18 +363,22 @@ static void it_value(unsigned it, char *b, unsigned n)
         if (fe_state == 1) snprintf(b, n, "%c%dHZ", fe_hz < 0 ? '-' : '+', fe_hz < 0 ? -fe_hz : fe_hz);
         else snprintf(b, n, "%s", fe_state == 2 ? "NO SIGNAL" : fe_state == 3 ? "LISTENING" : "MENU=TEST");
         break;
-    case IT_BATT:                                       /* N36: bars and the smoothed 8-bit PB3 reading */
+    case IT_FULL_AT: {
+        unsigned cv = battery_full_cv();
+        snprintf(b, n, "%u.%02uV", cv / 100, cv % 100);
+        break;
+    }
+    case IT_BATT:                                       /* bars and the smoothed PB3 voltage */
         if (bat_level == 0xff) snprintf(b, n, "--");
         else {
-            /* Stock divider scale: 43.5 mV per factory ADC count. */
-            unsigned cv = ((u32)bat_avg16 * 435u + 800u) / 1600u;
+            unsigned cv = battery_cv(bat_avg16);
             if (bat_level == 6) snprintf(b, n, "LOW %u.%02uV", cv / 100, cv % 100);
             else snprintf(b, n, "%u/5 %u.%02uV", bat_level, cv / 100, cv % 100);
         }
         break;
     case IT_CHIP: snprintf(b, n, "0x%04X", radio.chip_id); break;
     case IT_CH_NEXT: snprintf(b, n, "%s", v ? "DOWN" : "UP"); break;
-    case IT_VER: snprintf(b, n, "N44"); break;
+    case IT_VER: snprintf(b, n, "N45"); break;
     case IT_RESET: snprintf(b, n, "%s", reset_armed ? "SURE? MENU" : ""); break;
     default: b[0] = 0;
     }
